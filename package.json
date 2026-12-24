@@ -1,6 +1,6 @@
 {
   "name": "@adityapatel555/xray",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Dual-mode CLI + MCP full-stack causal flight recorder for local web development",
   "type": "module",
   "license": "MIT",
@@ -41,7 +41,11 @@
     "cursor",
     "reverse-proxy",
     "flight-recorder",
-    "local-dev"
+    "local-dev",
+    "timeline",
+    "postgres",
+    "sqlite",
+    "prisma"
   ],
   "scripts": {
     "build": "node -e \"import('node:fs').then((m) => m.rmSync('dist', { recursive: true, force: true }))\" && tsup",

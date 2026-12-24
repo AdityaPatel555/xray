@@ -8,7 +8,7 @@ import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -20,6 +20,8 @@ const REPO_ROOT = path.resolve(
   "..",
 );
 const DIST_CLI_PATH = path.join(REPO_ROOT, "dist", "cli.js");
+const DIST_DB_TAP_PATH = path.join(REPO_ROOT, "dist", "db-tap.js");
+const DIST_DB_TAP_PRELOAD_PATH = path.join(REPO_ROOT, "dist", "db-tap-preload.js");
 const SRC_DIR = path.join(REPO_ROOT, "src");
 const FIXTURE_SERVER_PATH = path.join(
   REPO_ROOT,
@@ -49,9 +51,13 @@ function collectSourceMtime(dir: string): number {
 }
 
 function ensureBuiltCli(): void {
-  const needsBuild =
-    !fs.existsSync(DIST_CLI_PATH) ||
-    fs.statSync(DIST_CLI_PATH).mtimeMs < collectSourceMtime(SRC_DIR);
+  const latestSrcMtime = collectSourceMtime(SRC_DIR);
+  const artifacts = [DIST_CLI_PATH, DIST_DB_TAP_PATH, DIST_DB_TAP_PRELOAD_PATH];
+  const needsBuild = artifacts.some(
+    (artifactPath) =>
+      !fs.existsSync(artifactPath) ||
+      fs.statSync(artifactPath).mtimeMs < latestSrcMtime,
+  );
   if (!needsBuild) {
     return;
   }
@@ -288,7 +294,173 @@ function extractFirstText(result: Awaited<ReturnType<Client["callTool"]>>): stri
   return first.text;
 }
 
-describe("xray Phase 4 end-to-end", () => {
+function openSseStream(
+  url: string,
+): Promise<{
+  req: http.ClientRequest;
+  res: http.IncomingMessage;
+  getBuffer: () => string;
+  waitFor: (needle: string, timeoutMs?: number) => Promise<string>;
+  close: () => void;
+}> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    const waiters: Array<{
+      needle: string;
+      resolve: (buf: string) => void;
+      reject: (err: Error) => void;
+      timer: NodeJS.Timeout;
+    }> = [];
+
+    const flushWaiters = (): void => {
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        const w = waiters[i];
+        if (w && buffer.includes(w.needle)) {
+          clearTimeout(w.timer);
+          waiters.splice(i, 1);
+          w.resolve(buffer);
+        }
+      }
+    };
+
+    const failWaiters = (err: Error): void => {
+      for (const w of waiters.splice(0, waiters.length)) {
+        clearTimeout(w.timer);
+        w.reject(err);
+      }
+    };
+
+    const req = http.get(
+      url,
+      { headers: { Accept: "text/event-stream" } },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`Expected SSE 200 from ${url}, got ${res.statusCode}`));
+          return;
+        }
+        const contentType = String(res.headers["content-type"] ?? "");
+        if (!contentType.includes("text/event-stream")) {
+          res.destroy();
+          reject(new Error(`Expected text/event-stream, got ${contentType}`));
+          return;
+        }
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          buffer += chunk;
+          flushWaiters();
+        });
+        res.on("error", (err) => {
+          failWaiters(err instanceof Error ? err : new Error(String(err)));
+        });
+
+        resolve({
+          req,
+          res,
+          getBuffer: () => buffer,
+          waitFor: (needle: string, timeoutMs = 5_000) => {
+            if (buffer.includes(needle)) {
+              return Promise.resolve(buffer);
+            }
+            return new Promise<string>((resWait, rejWait) => {
+              const timer = setTimeout(() => {
+                const idx = waiters.findIndex((item) => item.timer === timer);
+                if (idx >= 0) {
+                  waiters.splice(idx, 1);
+                }
+                rejWait(
+                  new Error(
+                    `Timed out waiting for SSE frame "${needle}". Buffer:\n${buffer}`,
+                  ),
+                );
+              }, timeoutMs);
+              timer.unref();
+              waiters.push({ needle, resolve: resWait, reject: rejWait, timer });
+            });
+          },
+          close: () => {
+            failWaiters(new Error("SSE stream closed"));
+            res.destroy();
+            req.destroy();
+          },
+        });
+      },
+    );
+
+    req.once("error", (err) => {
+      failWaiters(err instanceof Error ? err : new Error(String(err)));
+      reject(err);
+    });
+  });
+}
+
+function captureChildStderr(child: ChildProcess): {
+  getStderr: () => string;
+  waitFor: (regex: RegExp, timeoutMs?: number) => Promise<RegExpExecArray>;
+} {
+  let buffer = "";
+  const onData = (chunk: Buffer | string): void => {
+    buffer += chunk.toString();
+  };
+  child.stderr?.on("data", onData);
+  return {
+    getStderr: () => buffer,
+    waitFor: (regex: RegExp, timeoutMs = 15_000) => {
+      const immediate = regex.exec(buffer);
+      if (immediate) {
+        return Promise.resolve(immediate);
+      }
+      return new Promise<RegExpExecArray>((resolve, reject) => {
+        let settled = false;
+        const cleanup = (): void => {
+          clearTimeout(timer);
+          child.stderr?.removeListener("data", onWaitData);
+          child.removeListener("exit", onExit);
+          child.removeListener("error", onError);
+        };
+        const finishReject = (err: Error): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onWaitData = (): void => {
+          const match = regex.exec(buffer);
+          if (match && !settled) {
+            settled = true;
+            cleanup();
+            resolve(match);
+          }
+        };
+        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+          finishReject(
+            new Error(
+              `Process exited (code=${code}, signal=${signal}) before matching ${regex}.\nStderr:\n${buffer}`,
+            ),
+          );
+        };
+        const onError = (err: Error): void => {
+          finishReject(err);
+        };
+        const timer = setTimeout(() => {
+          finishReject(
+            new Error(
+              `Timed out after ${timeoutMs}ms waiting for ${regex}.\nStderr:\n${buffer}`,
+            ),
+          );
+        }, timeoutMs);
+        timer.unref();
+        child.stderr?.on("data", onWaitData);
+        child.once("exit", onExit);
+        child.once("error", onError);
+      });
+    },
+  };
+}
+
+describe("xray end-to-end", () => {
   const tempDirs: string[] = [];
 
   beforeAll(() => {
@@ -354,12 +526,34 @@ describe("xray Phase 4 end-to-end", () => {
       expect(proxyPort).toBeGreaterThan(0);
       expect(targetPort).toBeGreaterThan(0);
 
-      // Verify HTML injection and client script endpoint.
+      // Verify HTML injection, default-off badge/db-tap gates, and client script endpoint.
+      const versionCli = await runCli(["--version"], tmpDir);
+      expect(versionCli.code).toBe(0);
+      expect(versionCli.stdout.trim()).toBe("0.2.0");
+
       const htmlRes = await fetch(`${proxyUrl}/`);
       expect(htmlRes.status).toBe(200);
       const html = await htmlRes.text();
       expect(html).toContain('<script src="/__xray/client.js"></script>');
+      expect(html).not.toContain("/__xray/badge.js");
       expect(html).toContain('id="pay-btn"');
+
+      const badgeDefaultRes = await fetch(`${proxyUrl}/__xray/badge.js`);
+      expect(badgeDefaultRes.status).toBe(404);
+
+      const dbTapDefaultRes = await fetch(`${proxyUrl}/__xray/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          {
+            kind: "db_query",
+            engine: "postgres",
+            sql: "SELECT 1",
+            durationMs: 5,
+          },
+        ]),
+      });
+      expect(dbTapDefaultRes.status).toBe(403);
 
       const clientJsRes = await fetch(`${proxyUrl}/__xray/client.js`);
       expect(clientJsRes.status).toBe(200);
@@ -445,13 +639,17 @@ describe("xray Phase 4 end-to-end", () => {
         cwd: tmpDir,
         stderr: "pipe",
       });
-      mcpClient = new Client({ name: "xray-e2e-client", version: "0.1.0" });
+      mcpClient = new Client({ name: "xray-e2e-client", version: "0.2.0" });
       await mcpClient.connect(transport);
 
+      expect(mcpClient.getServerVersion()).toMatchObject({
+        name: "xray",
+        version: "0.2.0",
+      });
       const listResult = await mcpClient.listTools();
       const toolNames = listResult.tools.map((t) => t.name).sort();
       expect(toolNames).toEqual(["trace_last_action", "whats_broken"]);
-      expect(JSON.stringify(listResult.tools).length).toBeLessThan(1600);
+      expect(Buffer.byteLength(JSON.stringify(listResult.tools), "utf8")).toBeLessThanOrEqual(1400);
 
       const traceRes = await mcpClient.callTool({
         name: "trace_last_action",
@@ -694,4 +892,639 @@ describe("xray Phase 4 end-to-end", () => {
     const agentsText2 = fs.readFileSync(agentsPath, "utf8");
     expect(agentsText2.match(/<!-- xray:start -->/g)).toHaveLength(1);
   });
+
+  it("runs full V2 cross-feature flow with --badge, --db-tap, /__xray/ui SSE, repro prompt, and MCP", async () => {
+    const tmpDir = makeTempDir();
+    const storePath = path.join(tmpDir, ".xray", "events.ndjson");
+    const nmDir = path.join(tmpDir, "node_modules");
+    fs.mkdirSync(path.join(nmDir, "pg", "lib"), { recursive: true });
+    fs.mkdirSync(path.join(nmDir, "better-sqlite3", "lib"), { recursive: true });
+    fs.mkdirSync(path.join(nmDir, "@prisma", "client"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(nmDir, "pg", "package.json"),
+      JSON.stringify({ name: "pg", main: "lib/index.js" }),
+    );
+    fs.writeFileSync(
+      path.join(nmDir, "pg", "lib", "index.js"),
+      `class Client {
+        async query(sql, values) {
+          if (String(sql).includes("stripe_customer_id")) {
+            const err = new Error('ERROR: column "stripe_customer_id" does not exist');
+            err.code = "42703";
+            throw err;
+          }
+          return { rowCount: 1, rows: [{ id: 1 }] };
+        }
+      }
+      class Pool {
+        async query(sql, values) { return new Client().query(sql, values); }
+        async connect() { return new Client(); }
+      }
+      module.exports = { Pool, Client };`,
+    );
+
+    fs.writeFileSync(
+      path.join(nmDir, "better-sqlite3", "package.json"),
+      JSON.stringify({ name: "better-sqlite3", main: "lib/index.js" }),
+    );
+    fs.writeFileSync(
+      path.join(nmDir, "better-sqlite3", "lib", "index.js"),
+      `function Database() {}
+      Database.prototype.exec = function exec() { return this; };
+      Database.prototype.prepare = function prepare(sql) {
+        return {
+          run() {
+            if (String(sql).includes("items")) {
+              const err = new Error("UNIQUE constraint failed: items.sku");
+              err.code = "SQLITE_CONSTRAINT_UNIQUE";
+              throw err;
+            }
+            return { changes: 1 };
+          },
+          get() { return { ok: 1 }; },
+          all() { return []; },
+        };
+      };
+      module.exports = Database;`,
+    );
+
+    fs.writeFileSync(
+      path.join(nmDir, "@prisma", "client", "package.json"),
+      JSON.stringify({ name: "@prisma/client", main: "index.js" }),
+    );
+    fs.writeFileSync(
+      path.join(nmDir, "@prisma", "client", "index.js"),
+      `class PrismaClient {
+        $on() {}
+        $extends(ext) {
+          return {
+            order: {
+              create: (args) => ext.query.$allOperations({
+                model: "Order",
+                operation: "create",
+                args,
+                query: async () => {
+                  const err = new Error("Unique constraint failed on Order");
+                  err.code = "P2002";
+                  throw err;
+                },
+              }),
+            },
+          };
+        }
+      }
+      module.exports = { PrismaClient };`,
+    );
+
+    const v2Secrets = [
+      "secret-pg-email@example.com",
+      "secret-sqlite-sku",
+      "secret-prisma-email@example.com",
+      "secret-v2-bearer",
+      "secret-v2-password",
+      "secret-v2-cookie",
+    ];
+
+    const appPath = path.join(tmpDir, "app.mjs");
+    fs.writeFileSync(
+      appPath,
+      `import http from "node:http";
+      import pg from "pg";
+      import Database from "better-sqlite3";
+      import { PrismaClient } from "@prisma/client";
+
+      const pool = new pg.Pool();
+      const sqlite = new Database(":memory:");
+      const prisma = new PrismaClient();
+
+      const server = http.createServer(async (req, res) => {
+        if (req.method === "GET" && req.url === "/") {
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'",
+          });
+          res.end('<!doctype html><html><head><title>V2</title></head><body><button id="pay-btn">Pay $49</button></body></html>');
+          return;
+        }
+        if (req.method === "POST" && req.url === "/api/pay") {
+          req.resume();
+          req.once("end", async () => {
+            try { await pool.query("SELECT stripe_customer_id FROM users WHERE email = $1", ["secret-pg-email@example.com"]); } catch {}
+            try { sqlite.prepare("INSERT INTO items (sku) VALUES (?)").run("secret-sqlite-sku"); } catch {}
+            try { await prisma.order.create({ data: { email: "secret-prisma-email@example.com", totalCents: 4900 } }); } catch {}
+            const err = new Error("Checkout DB pipeline failed");
+            console.error(err.stack);
+            res.writeHead(500, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Set-Cookie": "session=secret-v2-cookie; HttpOnly",
+            });
+            res.end(JSON.stringify({ error: "checkout failed" }));
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end("Not Found");
+      });
+
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        console.log("V2 app listening on http://127.0.0.1:" + addr.port);
+      });`,
+    );
+
+    const xrayProc = spawn(
+      process.execPath,
+      [
+        DIST_CLI_PATH,
+        "dev",
+        "--port",
+        "0",
+        "--no-open",
+        "--badge",
+        "--db-tap",
+        "--",
+        process.execPath,
+        appPath,
+      ],
+      {
+        cwd: tmpDir,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        windowsHide: true,
+      },
+    );
+    xrayProc.stdout?.resume();
+    const stderrCap = captureChildStderr(xrayProc);
+
+    let proxyUrl = "";
+    let proxyPort = 0;
+    let targetPort = 0;
+    let sse: Awaited<ReturnType<typeof openSseStream>> | null = null;
+    let mcpClient: Client | null = null;
+
+    try {
+      const listenMatch = await stderrCap.waitFor(
+        /\[xray\] listening on (http:\/\/[^\s]+) -> (http:\/\/[^\s]+)/,
+      );
+      await stderrCap.waitFor(/\[xray\] db-tap: enabled/);
+      const fullStderr = stderrCap.getStderr();
+      expect(fullStderr).toContain("[xray] listening on");
+      expect(fullStderr).toContain("[xray] timeline UI:");
+      expect(fullStderr).toContain("[xray] corner badge: enabled (--badge)");
+      expect(fullStderr).toContain("[xray] db-tap: enabled (errors + slow >=200ms)");
+
+      proxyUrl = listenMatch[1] ?? "";
+      const targetUrl = listenMatch[2] ?? "";
+      proxyPort = Number(new URL(proxyUrl).port);
+      targetPort = Number(new URL(targetUrl).port);
+      expect(proxyPort).toBeGreaterThan(0);
+      expect(targetPort).toBeGreaterThan(0);
+
+      // Verify --badge injection & CSP safety.
+      const htmlRes = await fetch(`${proxyUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      const html = await htmlRes.text();
+      expect(html).toContain('<script src="/__xray/client.js"></script>');
+      expect(html).toContain('<script src="/__xray/badge.js" defer></script>');
+      const csp = htmlRes.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("style-src");
+      expect(csp).toContain("'self'");
+      expect(csp).not.toContain("'unsafe-inline'");
+
+      const badgeJsRes = await fetch(`${proxyUrl}/__xray/badge.js`);
+      expect(badgeJsRes.status).toBe(200);
+      expect(await badgeJsRes.text()).toContain("__XRAY_BADGE_INSTALLED__");
+
+      const badgeCssRes = await fetch(`${proxyUrl}/__xray/badge.css`);
+      expect(badgeCssRes.status).toBe(200);
+      expect(await badgeCssRes.text()).toContain(":host");
+
+      // Verify /__xray/ui assets.
+      const uiHtmlRes = await fetch(`${proxyUrl}/__xray/ui`);
+      expect(uiHtmlRes.status).toBe(200);
+      expect(uiHtmlRes.headers.get("content-type")).toContain("text/html");
+
+      const uiCssRes = await fetch(`${proxyUrl}/__xray/ui.css`);
+      expect(uiCssRes.status).toBe(200);
+      expect(uiCssRes.headers.get("content-type")).toContain("text/css");
+
+      const uiJsRes = await fetch(`${proxyUrl}/__xray/ui.js`);
+      expect(uiJsRes.status).toBe(200);
+      expect(uiJsRes.headers.get("content-type")).toContain("application/javascript");
+
+      // Open live SSE stream before driving the failing action.
+      sse = await openSseStream(`${proxyUrl}/__xray/api/stream`);
+      await sse.waitFor("event: ready");
+
+      const uiIngestRes = await fetch(`${proxyUrl}/__xray/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          {
+            kind: "ui_action",
+            actionId: "a-v2",
+            actionType: "click",
+            route: "/checkout",
+            target: "button#pay-btn",
+            label: "Pay $49",
+            component: "CheckoutButton",
+            componentFile: "src/components/CheckoutButton.tsx:42",
+          },
+        ]),
+      });
+      expect(uiIngestRes.status).toBe(204);
+
+      const payRes = await fetch(`${proxyUrl}/api/pay`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Xray-Action": "a-v2",
+          Authorization: "Bearer secret-v2-bearer",
+        },
+        body: JSON.stringify({
+          plan: "pro",
+          password: "secret-v2-password",
+        }),
+      });
+      expect(payRes.status).toBe(500);
+
+      const consoleIngestRes = await fetch(`${proxyUrl}/__xray/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          {
+            kind: "console_error",
+            actionId: "a-v2",
+            source: "unhandledrejection",
+            route: "/checkout",
+            message: "TypeError: Cannot read properties of undefined (reading 'url')",
+            stack: ["at onPayClick (http://127.0.0.1/checkout:42:31)"],
+          },
+        ]),
+      });
+      expect(consoleIngestRes.status).toBe(204);
+
+      await sse.waitFor("event: events");
+      const rawStore = await waitForFileContent(
+        storePath,
+        (content) =>
+          content.includes("42703") &&
+          content.includes("SQLITE_CONSTRAINT_UNIQUE") &&
+          content.includes("P2002"),
+        6_000,
+      );
+
+      for (const secret of v2Secrets) {
+        expect(rawStore).not.toContain(secret);
+      }
+      expect(rawStore).toContain('"string"');
+      expect(rawStore).toContain("data.email:string");
+      expect(rawStore).toContain("data.totalCents:int");
+
+      // Verify /__xray/api/* endpoints.
+      const actionsRes = await fetch(`${proxyUrl}/__xray/api/actions`);
+      expect(actionsRes.status).toBe(200);
+      const actionsJson = (await actionsRes.json()) as {
+        actions: Array<{
+          actionId: string;
+          component?: string;
+          componentFile?: string;
+          hasErrors: boolean;
+        }>;
+      };
+      const v2Action = actionsJson.actions.find((a) => a.actionId === "a-v2");
+      expect(v2Action).toMatchObject({
+        actionId: "a-v2",
+        component: "CheckoutButton",
+        componentFile: "src/components/CheckoutButton.tsx:42",
+        hasErrors: true,
+      });
+
+      const traceApiRes = await fetch(`${proxyUrl}/__xray/api/trace?actionId=a-v2`);
+      expect(traceApiRes.status).toBe(200);
+      const traceApiJson = (await traceApiRes.json()) as {
+        trace: {
+          steps: Array<{
+            channel: string;
+            timeCorrelated?: boolean;
+            event: { kind: string; engine?: string; actionId?: string };
+          }>;
+        };
+        formatted: string;
+        reproPrompt: string;
+      };
+      const channels = new Set(traceApiJson.trace.steps.map((s) => s.channel));
+      expect(channels.has("ui")).toBe(true);
+      expect(channels.has("http")).toBe(true);
+      expect(channels.has("db")).toBe(true);
+      expect(channels.has("console")).toBe(true);
+      const dbSteps = traceApiJson.trace.steps.filter(
+        (s) => s.event.kind === "db_query",
+      );
+      expect(dbSteps.map((s) => s.event.engine).sort()).toEqual([
+        "postgres",
+        "prisma",
+        "sqlite",
+      ]);
+      for (const dbStep of dbSteps) {
+        expect(dbStep.event.actionId).toBe("a-v2");
+        expect(dbStep.timeCorrelated).not.toBe(true);
+      }
+      for (const output of [traceApiJson.formatted, traceApiJson.reproPrompt]) {
+        expect(output).toContain("CheckoutButton");
+        expect(output).toContain("src/components/CheckoutButton.tsx:42");
+        expect(output).toContain("[db]");
+        expect(output).toContain("42703");
+        expect(output).toContain("SQLITE_CONSTRAINT_UNIQUE");
+        expect(output).toContain("P2002");
+        for (const secret of v2Secrets) {
+          expect(output).not.toContain(secret);
+        }
+      }
+
+      const errorsApiRes = await fetch(`${proxyUrl}/__xray/api/errors`);
+      expect(errorsApiRes.status).toBe(200);
+      const errorsApiJson = (await errorsApiRes.json()) as {
+        groups: Array<{ category: string; summary: string }>;
+        formatted: string;
+      };
+      expect(errorsApiJson.groups.filter((g) => g.category === "db")).toHaveLength(3);
+      for (const secret of v2Secrets) {
+        expect(errorsApiJson.formatted).not.toContain(secret);
+      }
+
+      // Verify CLI last, last --prompt, and errors.
+      const lastCli = await runCli(["last"], tmpDir);
+      expect(lastCli.code).toBe(0);
+      expect(lastCli.stdout).toContain("<CheckoutButton>");
+      expect(lastCli.stdout).toContain("src/components/CheckoutButton.tsx:42");
+      expect(lastCli.stdout).toContain("[db]");
+      expect(lastCli.stdout).toContain("42703");
+      expect(lastCli.stdout).toContain("SQLITE_CONSTRAINT_UNIQUE");
+      expect(lastCli.stdout).toContain("P2002");
+      for (const secret of v2Secrets) {
+        expect(lastCli.stdout).not.toContain(secret);
+      }
+
+      const promptCli = await runCli(["last", "--prompt"], tmpDir);
+      expect(promptCli.code).toBe(0);
+      expect(promptCli.stdout).toContain("Fix this runtime bug");
+      expect(promptCli.stdout).toContain("CheckoutButton");
+      expect(promptCli.stdout).toContain("src/components/CheckoutButton.tsx:42");
+      expect(promptCli.stdout).toContain("### Causal Trace");
+      expect(promptCli.stdout).toContain("[db]");
+      for (const secret of v2Secrets) {
+        expect(promptCli.stdout).not.toContain(secret);
+      }
+
+      const errorsCli = await runCli(["errors"], tmpDir);
+      expect(errorsCli.code).toBe(0);
+      expect(errorsCli.stdout).toContain("DB [postgres 42703]");
+      expect(errorsCli.stdout).toContain("DB [sqlite SQLITE_CONSTRAINT_UNIQUE]");
+      expect(errorsCli.stdout).toContain("DB [prisma P2002]");
+      for (const secret of v2Secrets) {
+        expect(errorsCli.stdout).not.toContain(secret);
+      }
+
+      // Verify stdio MCP against the V2 store with unchanged 2-tool schema budget.
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [DIST_CLI_PATH, "mcp"],
+        cwd: tmpDir,
+        stderr: "pipe",
+      });
+      mcpClient = new Client({ name: "xray-v2-e2e-client", version: "0.2.0" });
+      await mcpClient.connect(transport);
+
+      const listResult = await mcpClient.listTools();
+      expect(listResult.tools.map((t) => t.name).sort()).toEqual([
+        "trace_last_action",
+        "whats_broken",
+      ]);
+      expect(Buffer.byteLength(JSON.stringify(listResult.tools), "utf8")).toBeLessThanOrEqual(1400);
+
+      const mcpTrace = extractFirstText(
+        await mcpClient.callTool({ name: "trace_last_action", arguments: {} }),
+      );
+      expect(mcpTrace).toContain("<CheckoutButton>");
+      expect(mcpTrace).toContain("src/components/CheckoutButton.tsx:42");
+      expect(mcpTrace).toContain("[db]");
+      expect(mcpTrace).toContain("42703");
+      expect(mcpTrace).toContain("SQLITE_CONSTRAINT_UNIQUE");
+      expect(mcpTrace).toContain("P2002");
+      expect(mcpTrace).toContain("[REDACTED]");
+      for (const secret of v2Secrets) {
+        expect(mcpTrace).not.toContain(secret);
+      }
+
+      const mcpErrors = extractFirstText(
+        await mcpClient.callTool({ name: "whats_broken", arguments: {} }),
+      );
+      expect(mcpErrors).toContain("DB [postgres 42703]");
+      expect(mcpErrors).toContain("DB [sqlite SQLITE_CONSTRAINT_UNIQUE]");
+      expect(mcpErrors).toContain("DB [prisma P2002]");
+      for (const secret of v2Secrets) {
+        expect(mcpErrors).not.toContain(secret);
+      }
+
+      // Verify /__xray/api/clear origin protection and SSE cleared frame.
+      const crossOriginClear = await fetch(`${proxyUrl}/__xray/api/clear`, {
+        method: "POST",
+        headers: { Origin: "http://evil.example" },
+      });
+      expect(crossOriginClear.status).toBe(403);
+
+      const sameOriginClear = await fetch(`${proxyUrl}/__xray/api/clear`, {
+        method: "POST",
+        headers: { Origin: proxyUrl },
+      });
+      expect(sameOriginClear.status).toBe(200);
+      await sse.waitFor("event: cleared");
+      expect(fs.existsSync(storePath)).toBe(false);
+    } finally {
+      sse?.close();
+      if (mcpClient !== null) {
+        await mcpClient.close().catch(() => {});
+      }
+      await stopCliProcess(xrayProc);
+    }
+
+    await assertPortFree(proxyPort);
+    await assertPortFree(targetPort);
+  }, 30_000);
+
+  it("supports standalone xray proxy --badge --db-tap with built db-tap programmatic export", async () => {
+    const tmpDir = makeTempDir();
+    const storePath = path.join(tmpDir, ".xray", "events.ndjson");
+    const targetServer = http.createServer((req, res) => {
+      if (req.url === "/") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><head></head><body><h1>Proxy V2</h1></body></html>");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("ok");
+    });
+
+    await new Promise<void>((resolve) => {
+      targetServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const targetPort = (targetServer.address() as AddressInfo).port;
+
+    const proxyProc = spawn(
+      process.execPath,
+      [
+        DIST_CLI_PATH,
+        "proxy",
+        `http://127.0.0.1:${targetPort}`,
+        "--port",
+        "0",
+        "--badge",
+        "--db-tap",
+        "--db-tap-token",
+        "proxy-e2e-token",
+      ],
+      {
+        cwd: tmpDir,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        windowsHide: true,
+      },
+    );
+    proxyProc.stdout?.resume();
+    const stderrCap = captureChildStderr(proxyProc);
+
+    let proxyPort = 0;
+    try {
+      const listenMatch = await stderrCap.waitFor(
+        /\[xray\] listening on (http:\/\/[^\s]+) ->/,
+      );
+      await stderrCap.waitFor(/\[xray\] db-tap: enabled/);
+      const proxyUrl = listenMatch[1] ?? "";
+      proxyPort = Number(new URL(proxyUrl).port);
+      expect(proxyPort).toBeGreaterThan(0);
+
+      const stderrText = stderrCap.getStderr();
+      expect(stderrText).toContain(`XRAY_INGEST_URL=${proxyUrl}/__xray/ingest`);
+      expect(stderrText).toContain("XRAY_DB_TAP_TOKEN=proxy-e2e-token");
+
+      const htmlRes = await fetch(`${proxyUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(await htmlRes.text()).toContain('<script src="/__xray/badge.js" defer></script>');
+
+      const badgeCssRes = await fetch(`${proxyUrl}/__xray/badge.css`);
+      expect(badgeCssRes.status).toBe(200);
+
+      // Token-gated db_query ingestion rejects missing or wrong tokens.
+      const dbPayload = JSON.stringify([
+        {
+          kind: "db_query",
+          engine: "postgres",
+          sql: "SELECT 1",
+          durationMs: 5,
+        },
+      ]);
+      const noTokenRes = await fetch(`${proxyUrl}/__xray/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: dbPayload,
+      });
+      expect(noTokenRes.status).toBe(401);
+
+      const wrongTokenRes = await fetch(`${proxyUrl}/__xray/ingest`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Xray-Token": "wrong-token",
+        },
+        body: dbPayload,
+      });
+      expect(wrongTokenRes.status).toBe(401);
+
+      // Dynamically import built dist/db-tap.js programmatic subpath export.
+      const dbTapMod = (await import(pathToFileURL(DIST_DB_TAP_PATH).href)) as {
+        tapPg: <T>(
+          client: T,
+          opts?: { ingestUrl?: string; token?: string },
+        ) => T;
+        tapSqlite: <T>(
+          db: T,
+          opts?: { ingestUrl?: string; token?: string },
+        ) => T;
+        runWithActionId: <T>(actionId: string, fn: () => T) => T;
+      };
+
+      const tapOpts = {
+        ingestUrl: `${proxyUrl}/__xray/ingest`,
+        token: "proxy-e2e-token",
+      };
+
+      const pgSecret = "proxy-pg-secret-value-123";
+      const pgPool = dbTapMod.tapPg(
+        {
+          async query(_sql: string, _values?: unknown[]) {
+            const err = new Error('ERROR: relation "invoices" does not exist') as Error & {
+              code?: string;
+            };
+            err.code = "42P01";
+            throw err;
+          },
+        },
+        tapOpts,
+      );
+
+      await dbTapMod.runWithActionId("a-proxy", async () => {
+        await pgPool
+          .query("SELECT * FROM invoices WHERE token = $1", [pgSecret])
+          .catch(() => {});
+      });
+
+      // Also exercise real node:sqlite DatabaseSync on Node 22.5+/26+.
+      let usedNodeSqlite = false;
+      const sqliteSecret = "proxy-sqlite-secret-value-456";
+      try {
+        const nodeSqlite = (await import("node:sqlite")) as {
+          DatabaseSync: new (filename: string) => {
+            exec: (sql: string) => void;
+            prepare: (sql: string) => { get: (...params: unknown[]) => unknown };
+            close: () => void;
+          };
+        };
+        const db = dbTapMod.tapSqlite(
+          new nodeSqlite.DatabaseSync(":memory:"),
+          tapOpts,
+        );
+        db.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+        dbTapMod.runWithActionId("a-proxy", () => {
+          try {
+            db.prepare("SELECT missing_col FROM orders WHERE note = ?").get(
+              sqliteSecret,
+            );
+          } catch {
+            // Expected failing SQLite query.
+          }
+        });
+        db.close();
+        usedNodeSqlite = true;
+      } catch {
+        // node:sqlite unavailable on Node 20.
+      }
+
+      const rawStore = await waitForFileContent(
+        storePath,
+        (content) =>
+          content.includes("42P01") &&
+          (!usedNodeSqlite || content.includes("missing_col")),
+        5_000,
+      );
+      expect(rawStore).toContain('"a-proxy"');
+      expect(rawStore).toContain('"string"');
+      expect(rawStore).not.toContain(pgSecret);
+      expect(rawStore).not.toContain(sqliteSecret);
+    } finally {
+      await stopCliProcess(proxyProc);
+      await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+    }
+
+    await assertPortFree(proxyPort);
+  }, 25_000);
 });

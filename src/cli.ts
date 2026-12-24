@@ -20,7 +20,7 @@ import {
 } from "./proxy/server.js";
 import { RingBuffer, getStorePath } from "./store/ring-buffer.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const MAX_DURATION_SECONDS = 86_400 * 30;
 const XRAY_MCP_ENTRY = {
   command: "npx",

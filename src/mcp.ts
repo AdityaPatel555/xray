@@ -43,7 +43,7 @@ export function createXrayMcpServer(
   const store = resolveStore(options);
   const server = new McpServer({
     name: "xray",
-    version: options.version ?? "0.1.0",
+    version: options.version ?? "0.2.0",
   });
 
   server.registerTool(

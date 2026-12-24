@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const INDEX_PATH = fileURLToPath(new URL("./index.html", import.meta.url));
@@ -8,13 +9,42 @@ const HOST = "127.0.0.1";
 const PORT =
   process.env["PORT"] !== undefined ? Number(process.env["PORT"]) : 3456;
 
-function createCheckout() {
+let sqliteDb;
+
+function maybeRunSqliteCheckout(email) {
+  if (!process.env["XRAY_DB_TAP_TOKEN"]) {
+    return;
+  }
+  try {
+    if (!sqliteDb) {
+      const req = createRequire(import.meta.url);
+      const { DatabaseSync } = req("node:sqlite");
+      sqliteDb = new DatabaseSync(":memory:");
+      sqliteDb.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)");
+    }
+    sqliteDb
+      .prepare("SELECT stripe_customer_id FROM users WHERE email = ?")
+      .get(email);
+  } catch (err) {
+    const code =
+      err !== null && typeof err === "object" && "code" in err
+        ? err.code
+        : undefined;
+    if (code === "ERR_UNKNOWN_BUILTIN_MODULE" || code === "MODULE_NOT_FOUND") {
+      return;
+    }
+    throw err;
+  }
+}
+
+function createCheckout(email) {
+  maybeRunSqliteCheckout(email);
   throw new Error('ERROR: column "stripe_customer_id" does not exist');
 }
 
-function handlePost(res) {
+function handlePost(res, email = "demo@example.com") {
   try {
-    createCheckout();
+    createCheckout(email);
   } catch (err) {
     console.error(err instanceof Error && err.stack ? err.stack : String(err));
     res.writeHead(500, {

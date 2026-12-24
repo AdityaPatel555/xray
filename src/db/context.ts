@@ -7,6 +7,7 @@ const ACTION_CTX_SYM = Symbol.for("xray.dbTap.actionContext");
 const ACTIVE_ENGINES_SYM = Symbol.for("xray.dbTap.activeEngines");
 const PRISMA_SLOT_SYM = Symbol.for("xray.dbTap.prismaSqlSlot");
 const HTTP_HOOK_SYM = Symbol.for("xray.dbTap.httpHookInstalled");
+const EMIT_WRAPPED_SYM = Symbol.for("xray.dbTap.emitWrapped");
 
 export interface PrismaSqlSlot {
   sql?: string;
@@ -102,6 +103,36 @@ function extractRequestActionId(req: unknown): string | undefined {
   return trimmed.slice(0, 64);
 }
 
+function bindEmitterToActionId(emitter: unknown, actionId: string): void {
+  if (emitter === null || typeof emitter !== "object") {
+    return;
+  }
+  const rec = emitter as Record<PropertyKey, unknown>;
+  if (rec[EMIT_WRAPPED_SYM] === true || typeof rec["emit"] !== "function") {
+    return;
+  }
+  try {
+    Object.defineProperty(rec, EMIT_WRAPPED_SYM, {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  } catch {
+    return;
+  }
+  const origEmit = rec["emit"] as (...args: unknown[]) => boolean;
+  rec["emit"] = function xrayBoundEmit(
+    this: unknown,
+    ...args: unknown[]
+  ): boolean {
+    const storage = getActionStorage();
+    if (storage.getStore() !== undefined) {
+      return origEmit.apply(this, args);
+    }
+    return storage.run(actionId, () => origEmit.apply(this, args));
+  };
+}
+
 function wrapServerPrototypeEmit(proto: { emit: (...args: unknown[]) => boolean }): void {
   const origEmit = proto.emit;
   proto.emit = function xrayActionContextEmit(
@@ -116,6 +147,8 @@ function wrapServerPrototypeEmit(proto: { emit: (...args: unknown[]) => boolean 
         actionId = undefined;
       }
       if (actionId !== undefined) {
+        bindEmitterToActionId(args[1], actionId);
+        bindEmitterToActionId(args[2], actionId);
         return getActionStorage().run(actionId, () =>
           origEmit.apply(this, args),
         );

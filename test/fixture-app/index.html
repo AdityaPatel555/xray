@@ -14,6 +14,21 @@
     </main>
     <script>
       const btn = document.getElementById("pay-btn");
+      btn.__reactFiber$fixture = {
+        type: "button",
+        _debugSource: {
+          fileName: "src/components/CheckoutButton.tsx",
+          lineNumber: 42,
+        },
+        return: {
+          type: function CheckoutButton() {},
+          _debugSource: {
+            fileName: "src/components/CheckoutButton.tsx",
+            lineNumber: 18,
+          },
+          return: null,
+        },
+      };
       const status = document.getElementById("status");
       btn.addEventListener("click", async function onPayClick() {
         status.textContent = "Processing...";
