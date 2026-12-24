@@ -470,4 +470,143 @@ describe("client/inject", () => {
     ).toBe(true);
     expect(h.consoleCalls).toHaveLength(1);
   });
+
+  it("ignores click and submit events originating from the corner badge", () => {
+    const h = createBrowserHarness();
+
+    const hostEl = {
+      nodeType: 1,
+      tagName: "XRAY-BADGE",
+      id: "__xray-badge-host",
+      getAttribute: (name: string) => (name === "data-xray-internal" ? "true" : null),
+      parentElement: null,
+    };
+
+    const shadowBtn = {
+      nodeType: 1,
+      tagName: "BUTTON",
+      id: "",
+      getAttribute: () => null,
+      parentElement: null,
+      getRootNode: () => ({ host: hostEl }),
+    };
+
+    const bareBadgeChild = {
+      nodeType: 1,
+      tagName: "SPAN",
+      id: "",
+      getAttribute: () => null,
+      parentElement: {
+        nodeType: 1,
+        tagName: "DIV",
+        id: "__xray-badge-host",
+        getAttribute: () => null,
+        parentElement: null,
+      },
+    };
+
+    // Via composedPath crossing Shadow DOM boundary
+    h.emitDoc("click", {
+      target: shadowBtn,
+      composedPath: () => [shadowBtn, hostEl],
+    });
+    // Via getRootNode().host fallback
+    h.emitDoc("click", { target: shadowBtn });
+    // Via parentElement with id="__xray-badge-host"
+    h.emitDoc("click", { target: bareBadgeChild });
+    // Submit event inside data-xray-internal="true"
+    h.emitDoc("submit", {
+      target: shadowBtn,
+      composedPath: () => [shadowBtn, hostEl],
+    });
+
+    // Normal app button should still record
+    h.emitDoc("click", {
+      target: {
+        nodeType: 1,
+        tagName: "BUTTON",
+        id: "pay-btn",
+        innerText: "Pay now",
+        getAttribute: () => null,
+        parentElement: null,
+      },
+    });
+
+    h.flushNow();
+    const events = h.getEvents();
+    const uiEvents = events.filter((e) => e["kind"] === "ui_action");
+    expect(uiEvents).toHaveLength(1);
+    expect(uiEvents[0]?.["target"]).toBe("button#pay-btn");
+  });
+});
+
+describe("html-inject badge mode", () => {
+  it("relaxes style-src with 'self' only when includeStyleSrc is true and never adds 'unsafe-inline'", () => {
+    const strictDefault = "default-src 'none'; script-src 'nonce-n1'";
+    expect(relaxCspForXray(strictDefault)).not.toContain("style-src");
+    expect(relaxCspForXray(strictDefault, { includeStyleSrc: true })).toBe(
+      "default-src 'none'; script-src 'nonce-n1' 'self'; connect-src 'self'; style-src 'self'",
+    );
+
+    const existingStyleSrc = "style-src https://fonts.example.com";
+    expect(relaxCspForXray(existingStyleSrc, { includeStyleSrc: true })).toBe(
+      "style-src https://fonts.example.com 'self'",
+    );
+
+    const styleNone = "style-src 'none'; style-src-elem 'none'";
+    expect(relaxCspForXray(styleNone, { includeStyleSrc: true })).toBe(
+      "style-src 'self'; style-src-elem 'self'",
+    );
+
+    const styleElemOnly = "default-src 'none'; style-src-elem https://styles.example.com";
+    const relaxedElem = relaxCspForXray(styleElemOnly, { includeStyleSrc: true }) as string;
+    expect(relaxedElem).toContain("style-src-elem https://styles.example.com 'self'");
+    expect(relaxedElem).not.toContain("; style-src 'self'");
+    expect(relaxedElem).not.toContain("unsafe-inline");
+
+    const arr = relaxCspForXray(
+      ["default-src 'none'", "style-src https://cdn.example.com"],
+      { includeStyleSrc: true },
+    ) as string[];
+    expect(arr).toEqual([
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'",
+      "style-src https://cdn.example.com 'self'",
+    ]);
+    for (const policy of arr) {
+      expect(policy).not.toContain("unsafe-inline");
+    }
+  });
+
+  it("injects deferred badge script with nonce, idempotency, and updated Content-Length", () => {
+    const html = "<!doctype html><html><head><title>App</title></head><body>Hi</body></html>";
+    const first = injectScriptIntoHtml(html, DEFAULT_CLIENT_SCRIPT_SRC, "n1", {
+      badge: true,
+    });
+    expect(first.injected).toBe(true);
+    expect(first.html).toContain('<script src="/__xray/client.js" nonce="n1"></script>');
+    expect(first.html).toContain('<script src="/__xray/badge.js" nonce="n1" defer></script>');
+
+    const second = injectScriptIntoHtml(first.html, DEFAULT_CLIENT_SCRIPT_SRC, "n1", {
+      badge: true,
+    });
+    expect(second.injected).toBe(false);
+    expect(second.html).toBe(first.html);
+
+    const prep = prepareInjectedHtmlResponse(
+      Buffer.from(html, "utf8"),
+      {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'nonce-xyz'",
+      },
+      DEFAULT_CLIENT_SCRIPT_SRC,
+      { badge: true },
+    );
+    expect(prep.injected).toBe(true);
+    expect(Number(prep.headers["content-length"])).toBe(prep.body.byteLength);
+    expect(String(prep.headers["content-security-policy"])).toContain("style-src 'self'");
+    expect(String(prep.headers["content-security-policy"])).not.toContain("unsafe-inline");
+    expect(prep.body.toString("utf8")).toContain(
+      '<script src="/__xray/badge.js" nonce="xyz" defer></script>',
+    );
+  });
 });

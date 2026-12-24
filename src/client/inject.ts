@@ -170,6 +170,60 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
     return "";
   }
 
+  function isXrayBadgeEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      if (typeof el.tagName === "string" && el.tagName.toLowerCase() === "xray-badge") {
+        return true;
+      }
+      if (el.id === "__xray-badge-host") {
+        return true;
+      }
+      if (getAttr(el, "data-xray-internal") === "true") {
+        return true;
+      }
+    } catch {
+      // Ignore element inspection errors.
+    }
+    return false;
+  }
+
+  function isXrayBadgeNode(node) {
+    let cur = node;
+    for (let i = 0; i < MAX_DOM_ANCESTORS && cur; i += 1) {
+      if (isXrayBadgeEl(cur)) return true;
+      try {
+        if (cur.parentElement) {
+          cur = cur.parentElement;
+        } else if (typeof cur.getRootNode === "function") {
+          const root = cur.getRootNode();
+          cur = root && root.host ? root.host : null;
+        } else {
+          cur = null;
+        }
+      } catch {
+        cur = null;
+      }
+    }
+    return false;
+  }
+
+  function isXrayBadgeEvent(ev) {
+    try {
+      if (ev && typeof ev.composedPath === "function") {
+        const path = ev.composedPath();
+        if (Array.isArray(path)) {
+          for (let i = 0; i < path.length; i += 1) {
+            if (isXrayBadgeEl(path[i])) return true;
+          }
+        }
+      }
+    } catch {
+      // Fall back to target ancestry check.
+    }
+    return ev ? isXrayBadgeNode(ev.target) : false;
+  }
+
   function findInteractive(el) {
     if (!el || el.nodeType !== 1) return el;
     try {
@@ -765,6 +819,7 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
       "click",
       (ev) => {
         try {
+          if (isXrayBadgeEvent(ev)) return;
           const target = ev && ev.target && ev.target.nodeType === 1 ? ev.target : null;
           emitUiAction("click", target, null);
         } catch {
@@ -778,6 +833,7 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
       "submit",
       (ev) => {
         try {
+          if (isXrayBadgeEvent(ev)) return;
           const target = ev && ev.target && ev.target.nodeType === 1 ? ev.target : null;
           const submitter = ev && ev.submitter && ev.submitter.nodeType === 1 ? ev.submitter : null;
           emitUiAction("submit", target, submitter);

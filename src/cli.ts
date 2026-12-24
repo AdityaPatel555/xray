@@ -275,6 +275,7 @@ program
     collectOrigins,
     [],
   )
+  .option("--badge", "Inject an optional floating corner badge into proxied HTML pages", false)
   .option("--no-open", "Do not auto-open the proxy URL in the default browser")
   .argument("[devCmd...]", "Dev server command to run (auto-detected if omitted)")
   .action(
@@ -285,6 +286,7 @@ program
         host: string;
         target?: string;
         allowHeaderOrigins: string[];
+        badge: boolean;
         open: boolean;
       },
     ) => {
@@ -365,12 +367,16 @@ program
           ...(options.allowHeaderOrigins.length > 0
             ? { allowHeaderOrigins: options.allowHeaderOrigins }
             : {}),
+          ...(options.badge ? { badge: true } : {}),
         });
 
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
         );
         process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
+        if (options.badge) {
+          process.stderr.write("[xray] corner badge: enabled (--badge)\n");
+        }
 
         if (options.open) {
           openBrowser(proxy.url);
@@ -403,6 +409,7 @@ program
     collectOrigins,
     [],
   )
+  .option("--badge", "Inject an optional floating corner badge into proxied HTML pages", false)
   .action(
     async (
       rawTargetUrl: string,
@@ -410,6 +417,7 @@ program
         port: number;
         host: string;
         allowHeaderOrigins: string[];
+        badge: boolean;
       },
     ) => {
       const cwd = process.cwd();
@@ -445,11 +453,15 @@ program
           ...(options.allowHeaderOrigins.length > 0
             ? { allowHeaderOrigins: options.allowHeaderOrigins }
             : {}),
+          ...(options.badge ? { badge: true } : {}),
         });
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
         );
         process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
+        if (options.badge) {
+          process.stderr.write("[xray] corner badge: enabled (--badge)\n");
+        }
       } catch (err) {
         process.stderr.write(
           `[xray] ${err instanceof Error ? err.message : String(err)}\n`,

@@ -1,7 +1,18 @@
 import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
 import zlib from "node:zlib";
+import { BADGE_JS_PATH } from "../client/badge.js";
 
 export const DEFAULT_CLIENT_SCRIPT_SRC = "/__xray/client.js";
+export const DEFAULT_BADGE_SCRIPT_SRC = BADGE_JS_PATH;
+
+export interface RelaxCspOptions {
+  includeStyleSrc?: boolean;
+}
+
+export interface HtmlInjectOptions {
+  badge?: boolean;
+  badgeScriptSrc?: string;
+}
 
 const NONCE_RE = /'nonce-([A-Za-z0-9+/=_-]+)'/i;
 const HEAD_OPEN_RE = /<head(?:\s[^>]*)?>/i;
@@ -197,14 +208,17 @@ function ensureSelf(tokens: string[]): string[] {
   return [...tokens, "'self'"];
 }
 
-function relaxSingleCsp(policy: string): string {
+function relaxSingleCsp(policy: string, options: RelaxCspOptions = {}): string {
   const directives = parseCspDirectives(policy);
   if (directives.length === 0) {
     return policy;
   }
 
+  const includeStyleSrc = Boolean(options.includeStyleSrc);
   let hasScriptSrc = false;
   let hasConnectSrc = false;
+  let hasStyleSrc = false;
+  let hasStyleSrcElem = false;
   let defaultSrc: CspDirective | undefined;
 
   for (const directive of directives) {
@@ -218,6 +232,17 @@ function relaxSingleCsp(policy: string): string {
         hasScriptSrc = true;
       } else if (directive.lowerName === "connect-src") {
         hasConnectSrc = true;
+      }
+    } else if (
+      includeStyleSrc &&
+      (directive.lowerName === "style-src" ||
+        directive.lowerName === "style-src-elem")
+    ) {
+      directive.tokens = ensureSelf(directive.tokens);
+      if (directive.lowerName === "style-src") {
+        hasStyleSrc = true;
+      } else {
+        hasStyleSrcElem = true;
       }
     } else if (directive.lowerName === "default-src") {
       defaultSrc = directive;
@@ -242,6 +267,13 @@ function relaxSingleCsp(policy: string): string {
         tokens: ["'self'", ...nonNoneDefaults],
       });
     }
+    if (includeStyleSrc && !hasStyleSrc && !hasStyleSrcElem) {
+      directives.push({
+        name: "style-src",
+        lowerName: "style-src",
+        tokens: ["'self'", ...nonNoneDefaults],
+      });
+    }
   }
 
   return directives
@@ -253,24 +285,41 @@ function relaxSingleCsp(policy: string): string {
     .join("; ");
 }
 
-export function relaxCspForXray(cspHeader: string | string[]): string | string[] {
+export function relaxCspForXray(
+  cspHeader: string | string[],
+  options: RelaxCspOptions = {},
+): string | string[] {
   if (Array.isArray(cspHeader)) {
-    return cspHeader.map((policy) => relaxSingleCsp(policy));
+    return cspHeader.map((policy) => relaxSingleCsp(policy, options));
   }
-  return relaxSingleCsp(cspHeader);
+  return relaxSingleCsp(cspHeader, options);
 }
 
 export function injectScriptIntoHtml(
   html: string,
   scriptSrc = DEFAULT_CLIENT_SCRIPT_SRC,
   nonce?: string,
+  options: HtmlInjectOptions = {},
 ): { html: string; injected: boolean } {
-  if (html.includes(`src="${scriptSrc}"`) || html.includes(`src='${scriptSrc}'`)) {
+  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
+  const tags: string[] = [];
+
+  if (!html.includes(`src="${scriptSrc}"`) && !html.includes(`src='${scriptSrc}'`)) {
+    tags.push(`<script src="${scriptSrc}"${nonceAttr}></script>`);
+  }
+
+  if (options.badge) {
+    const badgeSrc = options.badgeScriptSrc ?? DEFAULT_BADGE_SCRIPT_SRC;
+    if (!html.includes(`src="${badgeSrc}"`) && !html.includes(`src='${badgeSrc}'`)) {
+      tags.push(`<script src="${badgeSrc}"${nonceAttr} defer></script>`);
+    }
+  }
+
+  if (tags.length === 0) {
     return { html, injected: false };
   }
 
-  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
-  const tag = `<script src="${scriptSrc}"${nonceAttr}></script>`;
+  const tag = tags.join("");
 
   if (HEAD_OPEN_RE.test(html)) {
     return {
@@ -317,6 +366,7 @@ export function prepareInjectedHtmlResponse(
   body: Buffer,
   headers: IncomingHttpHeaders,
   scriptSrc = DEFAULT_CLIENT_SCRIPT_SRC,
+  options: HtmlInjectOptions = {},
 ): { body: Buffer; headers: OutgoingHttpHeaders; injected: boolean } {
   const decompressed = decompressBody(body, headers["content-encoding"]);
   if (decompressed === null) {
@@ -329,7 +379,7 @@ export function prepareInjectedHtmlResponse(
 
   const nonce = extractScriptNonce(headers["content-security-policy"]);
   const html = decompressed.toString("utf8");
-  const result = injectScriptIntoHtml(html, scriptSrc, nonce);
+  const result = injectScriptIntoHtml(html, scriptSrc, nonce, options);
   const outBody = Buffer.from(result.html, "utf8");
 
   const outHeaders: OutgoingHttpHeaders = {};
@@ -342,7 +392,9 @@ export function prepareInjectedHtmlResponse(
       continue;
     }
     if (lowerKey === "content-security-policy") {
-      outHeaders[key] = relaxCspForXray(value);
+      outHeaders[key] = relaxCspForXray(value, {
+        includeStyleSrc: Boolean(options.badge),
+      });
       continue;
     }
     outHeaders[key] = Array.isArray(value) ? [...value] : value;

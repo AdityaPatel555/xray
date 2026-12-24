@@ -44,6 +44,17 @@ export {
 } from "./client/inject.js";
 
 export {
+  BADGE_CSS_PATH,
+  BADGE_HOST_ID,
+  BADGE_HOST_TAG,
+  BADGE_JS_PATH,
+  generateBadgeCss,
+  generateBadgeScript,
+  type BadgeScriptOptions,
+} from "./client/badge.js";
+
+export {
+  DEFAULT_BADGE_SCRIPT_SRC,
   DEFAULT_CLIENT_SCRIPT_SRC,
   decompressBody,
   extractScriptNonce,
@@ -52,6 +63,8 @@ export {
   isHtmlLikelyRequest,
   prepareInjectedHtmlResponse,
   relaxCspForXray,
+  type HtmlInjectOptions,
+  type RelaxCspOptions,
 } from "./proxy/html-inject.js";
 
 export {

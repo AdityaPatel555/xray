@@ -8,6 +8,12 @@ import http, {
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
+import {
+  BADGE_CSS_PATH,
+  BADGE_JS_PATH,
+  generateBadgeCss,
+  generateBadgeScript,
+} from "../client/badge.js";
 import { generateClientScript } from "../client/inject.js";
 import { RingBuffer } from "../store/ring-buffer.js";
 import type {
@@ -43,6 +49,7 @@ export interface ProxyServerOptions {
   allowHeaderOrigins?: string[];
   actionWindowMs?: number;
   maxBodyCaptureBytes?: number;
+  badge?: boolean;
   onEvent?: (event: XrayEvent) => void;
   onError?: (err: Error) => void;
 }
@@ -449,6 +456,7 @@ export function createProxyServer(options: ProxyServerOptions): {
     new RingBuffer(options.storeDir ? { dir: options.storeDir } : {});
   const maxBodyCaptureBytes =
     options.maxBodyCaptureBytes ?? DEFAULT_MAX_BODY_CAPTURE_BYTES;
+  const badgeEnabled = Boolean(options.badge);
 
   const clientScriptBuffer = Buffer.from(
     generateClientScript({
@@ -461,6 +469,12 @@ export function createProxyServer(options: ProxyServerOptions): {
     }),
     "utf8",
   );
+  const badgeJsBuffer = badgeEnabled
+    ? Buffer.from(generateBadgeScript(), "utf8")
+    : null;
+  const badgeCssBuffer = badgeEnabled
+    ? Buffer.from(generateBadgeCss(), "utf8")
+    : null;
 
   const activeSockets = new Set<Duplex>();
   const uiHandler = createUiRouteHandler({
@@ -670,6 +684,7 @@ export function createProxyServer(options: ProxyServerOptions): {
               rawBody,
               headersForInject,
               DEFAULT_CLIENT_SCRIPT_SRC,
+              { badge: badgeEnabled },
             );
 
             let resBody: string | undefined;
@@ -797,6 +812,33 @@ export function createProxyServer(options: ProxyServerOptions): {
           "Cache-Control": "no-store",
         });
         res.end(method === "HEAD" ? undefined : clientScriptBuffer);
+        return;
+      }
+
+      if (badgeEnabled && (pathname === BADGE_JS_PATH || pathname === BADGE_CSS_PATH)) {
+        if (method !== "GET" && method !== "HEAD") {
+          const allowBody = Buffer.from("Method Not Allowed", "utf8");
+          res.writeHead(405, {
+            Allow: "GET, HEAD",
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Length": String(allowBody.byteLength),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(allowBody);
+          return;
+        }
+        const isJs = pathname === BADGE_JS_PATH;
+        const body = isJs ? badgeJsBuffer! : badgeCssBuffer!;
+        res.writeHead(200, {
+          "Content-Type": isJs
+            ? "application/javascript; charset=utf-8"
+            : "text/css; charset=utf-8",
+          "Content-Length": String(body.byteLength),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(method === "HEAD" ? undefined : body);
         return;
       }
 
