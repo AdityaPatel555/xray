@@ -75,8 +75,14 @@ function readPackageJson(cwd: string): PackageJsonShape | null {
   if (!fs.existsSync(pkgPath)) {
     return null;
   }
-  const raw = fs.readFileSync(pkgPath, "utf8");
-  return JSON.parse(raw) as PackageJsonShape;
+  const raw = fs.readFileSync(pkgPath, "utf8").replace(/^\uFEFF/, "");
+  try {
+    return JSON.parse(raw) as PackageJsonShape;
+  } catch (err) {
+    throw new Error(
+      `Invalid package.json at ${pkgPath}: ${err instanceof Error ? err.message : String(err)}.`,
+    );
+  }
 }
 
 function resolvePackageManager(
@@ -119,13 +125,17 @@ export function detectDevCommand(cwd = process.cwd()): DevCommandSpec {
   const resolvedCwd = path.resolve(cwd);
   const pkg = readPackageJson(resolvedCwd);
 
-  if (pkg !== null) {
-    const devScript = pkg.scripts?.["dev"];
-    if (typeof devScript !== "string" || devScript.trim().length === 0) {
-      throw new Error(
-        `No "dev" script found in ${path.join(resolvedCwd, "package.json")}. Pass an explicit command after "-- <devCmd...>".`,
-      );
-    }
+  if (pkg === null) {
+    throw new Error(
+      `No package.json found in ${resolvedCwd}. Run from a project directory with a "dev" script or pass an explicit command (e.g. "xray dev -- node server.js").`,
+    );
+  }
+
+  const devScript = pkg.scripts?.["dev"];
+  if (typeof devScript !== "string" || devScript.trim().length === 0) {
+    throw new Error(
+      `No "dev" script found in ${path.join(resolvedCwd, "package.json")}. Pass an explicit command after "-- <devCmd...>".`,
+    );
   }
 
   const pm = resolvePackageManager(resolvedCwd, pkg);

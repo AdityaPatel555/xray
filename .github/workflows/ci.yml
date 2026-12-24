@@ -46,3 +46,24 @@ jobs:
           node dist/cli.js --version
           node dist/cli.js --help
           node -e "const fs = require('node:fs'); const head = fs.readFileSync('dist/cli.js', 'utf8').slice(0, 20); if (head !== '#!/usr/bin/env node\n') { console.error('Bad shebang:', JSON.stringify(head)); process.exit(1); }"
+          TGZ_DIR="$(mktemp -d)"
+          CLEAN_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TGZ_DIR" "$CLEAN_DIR"' EXIT
+          TGZ_NAME="$(npm pack --silent --pack-destination "$TGZ_DIR" | tail -n 1)"
+          TGZ="$TGZ_DIR/$TGZ_NAME"
+          (
+            cd "$CLEAN_DIR"
+            npx --yes --package="$TGZ" xray --version
+            npx --yes --package="$TGZ" xray init --write
+          )
+          node -e "
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const dir = process.argv[1];
+            const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
+            if (!gi.includes('.xray/')) throw new Error('Missing .xray/ in .gitignore');
+            const mcp = JSON.parse(fs.readFileSync(path.join(dir, '.cursor', 'mcp.json'), 'utf8'));
+            if (!mcp.mcpServers || !mcp.mcpServers.xray) throw new Error('Missing xray in .cursor/mcp.json');
+            const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8');
+            if (!agents.includes('<!-- xray:start -->')) throw new Error('Missing snippet in AGENTS.md');
+          " "$CLEAN_DIR"

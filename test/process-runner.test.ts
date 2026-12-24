@@ -105,6 +105,26 @@ describe("process-runner", () => {
     expect(() => detectDevCommand(tmpDir)).toThrow(/No "dev" script found/);
   });
 
+  it("throws an actionable error when package.json is missing", () => {
+    expect(() => detectDevCommand(tmpDir)).toThrow(/No package\.json found/);
+  });
+
+  it("parses UTF-8 BOM package.json and reports invalid JSON clearly", () => {
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      `\uFEFF${JSON.stringify({ scripts: { dev: "vite" } })}`,
+      "utf8",
+    );
+    expect(detectDevCommand(tmpDir)).toEqual({
+      command: "npm",
+      args: ["run", "dev"],
+      label: "npm run dev",
+    });
+
+    fs.writeFileSync(path.join(tmpDir, "package.json"), "{ invalid json", "utf8");
+    expect(() => detectDevCommand(tmpDir)).toThrow(/Invalid package\.json/);
+  });
+
   it("detects ANSI-styled port, passes output untouched, and persists redacted server logs", async () => {
     const scriptPath = path.join(tmpDir, "mock-server.mjs");
     fs.writeFileSync(

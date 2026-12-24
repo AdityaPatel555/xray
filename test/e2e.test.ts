@@ -893,6 +893,55 @@ describe("xray end-to-end", () => {
     expect(agentsText2.match(/<!-- xray:start -->/g)).toHaveLength(1);
   });
 
+  it("handles clean empty directories and UTF-8 BOM files in xray init --write", async () => {
+    const emptyDir = makeTempDir();
+    const initEmpty = await runCli(["init", "--write"], emptyDir);
+    expect(initEmpty.code).toBe(0);
+    expect(fs.readFileSync(path.join(emptyDir, ".gitignore"), "utf8")).toBe(".xray/\n");
+    const emptyCursor = JSON.parse(
+      fs.readFileSync(path.join(emptyDir, ".cursor", "mcp.json"), "utf8"),
+    ) as { mcpServers: Record<string, { command: string; args: string[] }> };
+    expect(emptyCursor.mcpServers["xray"]).toEqual({
+      command: "npx",
+      args: ["-y", "@adityapatel555/xray", "mcp"],
+    });
+    expect(fs.readFileSync(path.join(emptyDir, "AGENTS.md"), "utf8")).toContain(
+      "<!-- xray:start -->",
+    );
+
+    const bomDir = makeTempDir();
+    fs.writeFileSync(path.join(bomDir, ".gitignore"), "\uFEFF.xray/\r\nnode_modules/\r\n", "utf8");
+    fs.mkdirSync(path.join(bomDir, ".cursor"), { recursive: true });
+    fs.writeFileSync(
+      path.join(bomDir, ".cursor", "mcp.json"),
+      `\uFEFF${JSON.stringify({ mcpServers: { other: { command: "echo", args: ["ok"] } } }, null, 2)}\r\n`,
+      "utf8",
+    );
+
+    const initBom1 = await runCli(["init", "--write"], bomDir);
+    expect(initBom1.code).toBe(0);
+    const initBom2 = await runCli(["init", "--write"], bomDir);
+    expect(initBom2.code).toBe(0);
+
+    const gitignoreLines = fs
+      .readFileSync(path.join(bomDir, ".gitignore"), "utf8")
+      .split(/\r?\n/)
+      .filter((line) => {
+        const t = line.replace(/^\uFEFF/, "").trim();
+        return t === ".xray/" || t === ".xray";
+      });
+    expect(gitignoreLines).toHaveLength(1);
+
+    const bomCursor = JSON.parse(
+      fs.readFileSync(path.join(bomDir, ".cursor", "mcp.json"), "utf8"),
+    ) as { mcpServers: Record<string, { command: string; args: string[] }> };
+    expect(bomCursor.mcpServers["other"]).toEqual({ command: "echo", args: ["ok"] });
+    expect(bomCursor.mcpServers["xray"]).toEqual({
+      command: "npx",
+      args: ["-y", "@adityapatel555/xray", "mcp"],
+    });
+  });
+
   it("runs full V2 cross-feature flow with --badge, --db-tap, /__xray/ui SSE, repro prompt, and MCP", async () => {
     const tmpDir = makeTempDir();
     const storePath = path.join(tmpDir, ".xray", "events.ndjson");

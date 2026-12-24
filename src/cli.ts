@@ -159,7 +159,7 @@ function ensureGitignoreEntry(cwd: string): "updated" | "unchanged" {
   const hasEntry = existing
     .split(/\r?\n/)
     .some((line) => {
-      const trimmed = line.trim();
+      const trimmed = line.replace(/^\uFEFF/, "").trim();
       return trimmed === ".xray" || trimmed === ".xray/";
     });
   if (hasEntry) {
@@ -176,7 +176,7 @@ function mergeCursorMcpConfig(cwd: string): string {
   let config: Record<string, unknown> = {};
 
   if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf8");
+    const raw = fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, "");
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);

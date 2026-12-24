@@ -4,6 +4,15 @@
   "description": "Dual-mode CLI + MCP full-stack causal flight recorder for local web development",
   "type": "module",
   "license": "MIT",
+  "author": "Aditya Patel",
+  "homepage": "https://github.com/AdityaPatel555/xray#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AdityaPatel555/xray.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AdityaPatel555/xray/issues"
+  },
   "publishConfig": {
     "access": "public"
   },
