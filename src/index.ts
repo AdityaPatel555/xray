@@ -66,3 +66,65 @@ export {
   type ProxyServerHandle,
   type ProxyServerOptions,
 } from "./proxy/server.js";
+
+export {
+  PortDetector,
+  detectPortFromLine,
+  stripAnsi,
+  type DetectedPort,
+  type PortDetectOptions,
+} from "./capture/port-detect.js";
+
+export {
+  LogParser,
+  classifyLogLine,
+  isSqlErrorText,
+  isStackFrameLine,
+  parseLogChunk,
+  type LogLineClassification,
+  type LogParserOptions,
+} from "./capture/log-parser.js";
+
+export {
+  detectDevCommand,
+  killProcessTree,
+  killProcessTreeSync,
+  startProcessRunner,
+  type DevCommandSpec,
+  type ProcessExitResult,
+  type ProcessRunnerHandle,
+  type ProcessRunnerOptions,
+} from "./capture/process-runner.js";
+
+export {
+  DEFAULT_BROWSER_FOLLOWUP_MS,
+  DEFAULT_SERVER_LOG_POST_MS,
+  DEFAULT_SERVER_LOG_PRE_MS,
+  correlateAction,
+  findCorrelatedServerLogsForHttp,
+  findLatestActionId,
+  type CorrelateTimelineOptions,
+  type CorrelatedServerLog,
+} from "./correlate/timeline.js";
+
+export {
+  DEFAULT_ERROR_LIMIT,
+  DEFAULT_SINCE_SECONDS,
+  dedupeErrors,
+  extractPrimaryLocation,
+  groupErrors,
+  normalizeUrlForFingerprint,
+  type DedupeErrorsOptions,
+  type DedupeErrorsResult,
+} from "./correlate/dedupe.js";
+
+export {
+  DEFAULT_MAX_CHARS,
+  DEFAULT_MAX_LINES,
+  FULL_MAX_CHARS,
+  formatCausalTrace,
+  formatErrorGroups,
+  formatRelativeTime,
+  type FormatErrorsOptions,
+  type FormatTraceOptions,
+} from "./format/compact.js";

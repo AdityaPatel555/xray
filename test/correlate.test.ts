@@ -1,0 +1,317 @@
+import { describe, expect, it } from "vitest";
+import {
+  dedupeErrors,
+  extractPrimaryLocation,
+  groupErrors,
+  normalizeUrlForFingerprint,
+} from "../src/correlate/dedupe.js";
+import {
+  correlateAction,
+  findLatestActionId,
+} from "../src/correlate/timeline.js";
+import type { XrayEvent } from "../src/types.js";
+
+describe("correlate timeline and dedupe", () => {
+  it("builds happy-path causal trace in order ui -> http -> server -> console", () => {
+    const events: XrayEvent[] = [
+      {
+        id: "ui-1",
+        kind: "ui_action",
+        ts: 1000,
+        actionId: "a7",
+        actionType: "click",
+        route: "/checkout",
+        target: "button#pay-btn",
+        label: "Pay $49",
+      },
+      {
+        id: "http-1",
+        kind: "http",
+        ts: 1152,
+        startTs: 1010,
+        endTs: 1152,
+        durationMs: 142,
+        actionId: "a7",
+        method: "POST",
+        url: "/api/pay",
+        status: 500,
+        reqBody: '{"plan":"pro"}',
+        resBody: '{"error":"Internal server error"}',
+      },
+      {
+        id: "srv-1",
+        kind: "server_log",
+        ts: 1090,
+        stream: "stderr",
+        level: "error",
+        category: "sql_error",
+        message: 'ERROR: column "stripe_customer_id" does not exist',
+        frames: ["at createCheckout (src/api/pay.ts:47:19)"],
+      },
+      {
+        id: "ce-1",
+        kind: "console_error",
+        ts: 1200,
+        source: "unhandledrejection",
+        actionId: "a7",
+        message: "TypeError: Cannot read properties of undefined (reading 'url')",
+        stack: ["at onPayClick (src/app/checkout.tsx:62:31)"],
+      },
+    ];
+
+    expect(findLatestActionId(events)).toBe("a7");
+    const trace = correlateAction(events);
+    expect(trace).not.toBeNull();
+    expect(trace?.actionId).toBe("a7");
+    expect(trace?.steps.map((s) => s.channel)).toEqual([
+      "ui",
+      "http",
+      "server",
+      "console",
+    ]);
+    expect(trace?.steps.every((s) => s.timeCorrelated === undefined)).toBe(true);
+  });
+
+  it("ensures explicit actionId strictly beats timestamps under concurrent actions", () => {
+    const events: XrayEvent[] = [
+      {
+        id: "ui-1",
+        kind: "ui_action",
+        ts: 1000,
+        actionId: "a1",
+        actionType: "click",
+        route: "/a",
+      },
+      {
+        id: "ui-2",
+        kind: "ui_action",
+        ts: 1020,
+        actionId: "a2",
+        actionType: "click",
+        route: "/b",
+      },
+      {
+        id: "http-1",
+        kind: "http",
+        ts: 1200,
+        startTs: 1010,
+        endTs: 1200,
+        durationMs: 190,
+        actionId: "a1",
+        method: "POST",
+        url: "/api/a",
+        status: 500,
+      },
+      {
+        id: "http-2",
+        kind: "http",
+        ts: 1220,
+        startTs: 1030,
+        endTs: 1220,
+        durationMs: 190,
+        actionId: "a2",
+        method: "POST",
+        url: "/api/b",
+        status: 200,
+      },
+      {
+        id: "srv-a2",
+        kind: "server_log",
+        ts: 1080,
+        actionId: "a2",
+        stream: "stderr",
+        level: "error",
+        category: "error_line",
+        message: "explicitly belongs to a2",
+      },
+      {
+        id: "ce-a2",
+        kind: "console_error",
+        ts: 1250,
+        actionId: "a2",
+        source: "console.error",
+        message: "console for a2",
+      },
+      {
+        id: "srv-unattr",
+        kind: "server_log",
+        ts: 1100,
+        stream: "stderr",
+        level: "error",
+        category: "error_line",
+        message: "ambiguous overlap log",
+      },
+    ];
+
+    const traceA1 = correlateAction(events, { actionId: "a1" });
+    expect(traceA1).not.toBeNull();
+    const ids = traceA1?.steps.map((s) => s.event.id) ?? [];
+    expect(ids).toContain("ui-1");
+    expect(ids).toContain("http-1");
+    expect(ids).toContain("srv-unattr");
+    expect(ids).not.toContain("srv-a2");
+    expect(ids).not.toContain("ce-a2");
+    expect(ids).not.toContain("http-2");
+
+    const overlapStep = traceA1?.steps.find((s) => s.event.id === "srv-unattr");
+    expect(overlapStep?.timeCorrelated).toBe(true);
+  });
+
+  it("enforces 2000ms browser follow-up window and excludes orphan server crashes from traces", () => {
+    const events: XrayEvent[] = [
+      {
+        id: "ui-1",
+        kind: "ui_action",
+        ts: 1000,
+        actionId: "a1",
+        actionType: "click",
+        route: "/",
+      },
+      {
+        id: "ce-near",
+        kind: "console_error",
+        ts: 2500,
+        source: "window.onerror",
+        message: "near error",
+      },
+      {
+        id: "ce-far",
+        kind: "console_error",
+        ts: 3500,
+        source: "window.onerror",
+        message: "too late",
+      },
+      {
+        id: "srv-orphan",
+        kind: "server_log",
+        ts: 50_000,
+        stream: "stderr",
+        level: "error",
+        category: "error_line",
+        message: "background cron crash",
+      },
+    ];
+
+    const trace = correlateAction(events, { actionId: "a1" });
+    const ids = trace?.steps.map((s) => s.event.id) ?? [];
+    expect(ids).toContain("ce-near");
+    expect(trace?.steps.find((s) => s.event.id === "ce-near")?.timeCorrelated).toBe(true);
+    expect(ids).not.toContain("ce-far");
+    expect(ids).not.toContain("srv-orphan");
+
+    const groups = dedupeErrors(events, { now: 60_000, sinceSeconds: 300 });
+    expect(groups.some((g) => g.summary.includes("background cron crash"))).toBe(true);
+  });
+
+  it("normalizes dynamic URLs, extracts primary app frame, fuses HTTP+server & asset+404, and ranks groups", () => {
+    expect(
+      normalizeUrlForFingerprint(
+        "/api/users/550e8400-e29b-41d4-a716-446655440000/orders/12345?token=secret",
+      ),
+    ).toBe("/api/users/:uuid/orders/:id");
+
+    expect(
+      extractPrimaryLocation([
+        "at internalFn (node:internal/process/task_queues:95:5)",
+        "at pgParse (node_modules/pg/lib/parser.js:12:3)",
+        "at createCheckout (src/api/pay.ts:47:19)",
+      ]),
+    ).toBe("src/api/pay.ts:47:19");
+
+    const now = 100_000;
+    const events: XrayEvent[] = [
+      // Two identical HTTP 500 + SQL error pairs on dynamic user IDs -> fused into 1 group with count 2.
+      {
+        id: "h1",
+        kind: "http",
+        ts: now - 2000,
+        startTs: now - 2100,
+        endTs: now - 2000,
+        durationMs: 100,
+        actionId: "a5",
+        method: "POST",
+        url: "/api/users/101/pay",
+        status: 500,
+      },
+      {
+        id: "s1",
+        kind: "server_log",
+        ts: now - 2050,
+        stream: "stderr",
+        level: "error",
+        category: "sql_error",
+        message: 'ERROR: column "stripe_customer_id" does not exist',
+        frames: ["at createCheckout (src/api/pay.ts:47:19)"],
+      },
+      {
+        id: "h2",
+        kind: "http",
+        ts: now - 1000,
+        startTs: now - 1100,
+        endTs: now - 1000,
+        durationMs: 100,
+        actionId: "a7",
+        method: "POST",
+        url: "/api/users/202/pay",
+        status: 500,
+      },
+      {
+        id: "s2",
+        kind: "server_log",
+        ts: now - 1050,
+        stream: "stderr",
+        level: "error",
+        category: "sql_error",
+        message: 'ERROR: column "stripe_customer_id" does not exist',
+        frames: ["at createCheckout (src/api/pay.ts:47:19)"],
+      },
+      // Asset error + HTTP 404 -> fused into 1 asset group (no duplicate http 404 group).
+      {
+        id: "h-asset",
+        kind: "http",
+        ts: now - 5000,
+        startTs: now - 5020,
+        endTs: now - 5000,
+        durationMs: 20,
+        actionId: "a4",
+        method: "GET",
+        url: "/icons/card-badge.svg",
+        status: 404,
+      },
+      {
+        id: "ae-1",
+        kind: "asset_error",
+        ts: now - 4990,
+        actionId: "a4",
+        url: "/icons/card-badge.svg",
+        tagName: "img",
+      },
+      // Old error outside sinceSeconds=60.
+      {
+        id: "ce-old",
+        kind: "console_error",
+        ts: now - 90_000,
+        source: "console.error",
+        message: "old error",
+      },
+    ];
+
+    const result = groupErrors(events, { now, sinceSeconds: 60, limit: 5 });
+    expect(result.totalGroups).toBe(2);
+    expect(result.groups[0]).toMatchObject({
+      category: "http",
+      count: 2,
+      latestActionId: "a7",
+      location: "src/api/pay.ts:47:19",
+    });
+    expect(result.groups[1]).toMatchObject({
+      category: "asset",
+      count: 1,
+      summary: "asset 404 GET /icons/card-badge.svg",
+    });
+
+    const limited = groupErrors(events, { now, sinceSeconds: 60, limit: 1 });
+    expect(limited.groups).toHaveLength(1);
+    expect(limited.totalGroups).toBe(2);
+  });
+});
