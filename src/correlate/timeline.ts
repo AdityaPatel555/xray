@@ -2,6 +2,7 @@ import type {
   AssetErrorEvent,
   CausalTrace,
   ConsoleErrorEvent,
+  DbQueryEvent,
   HttpEvent,
   ServerLogEvent,
   TimelineChannel,
@@ -27,12 +28,18 @@ export interface CorrelatedServerLog {
   timeCorrelated: boolean;
 }
 
+export interface CorrelatedDbQuery {
+  event: DbQueryEvent;
+  timeCorrelated: boolean;
+}
+
 const CHANNEL_ORDER: Record<TimelineChannel, number> = {
   ui: 0,
   http: 1,
-  server: 2,
-  console: 3,
-  asset: 4,
+  db: 2,
+  server: 3,
+  console: 4,
+  asset: 5,
 };
 
 const BROWSER_PRE_SKEW_MS = 50;
@@ -43,6 +50,8 @@ function eventChannel(event: XrayEvent): TimelineChannel {
       return "ui";
     case "http":
       return "http";
+    case "db_query":
+      return "db";
     case "server_log":
       return "server";
     case "console_error":
@@ -53,7 +62,13 @@ function eventChannel(event: XrayEvent): TimelineChannel {
 }
 
 function eventSortTs(event: XrayEvent): number {
-  return event.kind === "http" ? event.startTs : event.ts;
+  if (event.kind === "http") {
+    return event.startTs;
+  }
+  if (event.kind === "db_query") {
+    return event.startTs ?? event.ts;
+  }
+  return event.ts;
 }
 
 function isLogInHttpWindow(
@@ -168,6 +183,53 @@ export function findCorrelatedServerLogsForHttp(
   return matched;
 }
 
+export function findCorrelatedDbQueriesForHttp(
+  httpEvent: HttpEvent,
+  allEvents: readonly XrayEvent[],
+  options?: {
+    serverLogPreMs?: number;
+    serverLogPostMs?: number;
+  },
+): CorrelatedDbQuery[] {
+  const preMs = options?.serverLogPreMs ?? DEFAULT_SERVER_LOG_PRE_MS;
+  const postMs = options?.serverLogPostMs ?? DEFAULT_SERVER_LOG_POST_MS;
+
+  const allHttpEvents: HttpEvent[] = [];
+  const dbQueries: DbQueryEvent[] = [];
+
+  for (const event of allEvents) {
+    if (event.kind === "http") {
+      allHttpEvents.push(event);
+    } else if (event.kind === "db_query") {
+      dbQueries.push(event);
+    }
+  }
+
+  const matched: CorrelatedDbQuery[] = [];
+  for (const db of dbQueries) {
+    // Explicit actionId binding strictly wins over timestamps.
+    if (db.actionId !== undefined) {
+      if (httpEvent.actionId !== undefined && db.actionId === httpEvent.actionId) {
+        matched.push({ event: db, timeCorrelated: false });
+      }
+      continue;
+    }
+
+    const dbTs = db.startTs ?? db.ts;
+    if (isLogInHttpWindow(dbTs, httpEvent, preMs, postMs)) {
+      const overlaps = countOverlappingHttpEvents(
+        dbTs,
+        allHttpEvents,
+        preMs,
+        postMs,
+      );
+      matched.push({ event: db, timeCorrelated: overlaps > 1 });
+    }
+  }
+
+  return matched;
+}
+
 function findLatestUiActionBefore(
   ts: number,
   uiActions: readonly UiActionEvent[],
@@ -201,6 +263,7 @@ export function correlateAction(
   const uiActions: UiActionEvent[] = [];
   const allHttpEvents: HttpEvent[] = [];
   const actionHttpEvents: HttpEvent[] = [];
+  const dbQueriesWithIndex: Array<{ event: DbQueryEvent; index: number }> = [];
   const serverLogsWithIndex: Array<{ event: ServerLogEvent; index: number }> = [];
   const browserErrorsWithIndex: Array<{
     event: ConsoleErrorEvent | AssetErrorEvent;
@@ -231,6 +294,9 @@ export function correlateAction(
         if (event.actionId === targetActionId) {
           actionHttpEvents.push(event);
         }
+        break;
+      case "db_query":
+        dbQueriesWithIndex.push({ event, index: i });
         break;
       case "server_log":
         serverLogsWithIndex.push({ event, index: i });
@@ -280,6 +346,31 @@ export function correlateAction(
         latestActionHttpEndTs = event.endTs;
       }
     }
+  }
+
+  for (const { event: db, index } of dbQueriesWithIndex) {
+    if (db.actionId !== undefined) {
+      if (db.actionId === targetActionId) {
+        addCandidate(db, index);
+      }
+      continue;
+    }
+
+    const dbTs = db.startTs ?? db.ts;
+    const matchesActionHttp = actionHttpEvents.some((http) =>
+      isLogInHttpWindow(dbTs, http, preMs, postMs),
+    );
+    if (!matchesActionHttp) {
+      continue;
+    }
+
+    const overlappingCount = countOverlappingHttpEvents(
+      dbTs,
+      allHttpEvents,
+      preMs,
+      postMs,
+    );
+    addCandidate(db, index, overlappingCount > 1);
   }
 
   for (const { event: log, index } of serverLogsWithIndex) {
@@ -470,6 +561,19 @@ export function listActionSummaries(
               failurePreview = clipPreview(
                 `HTTP ${statusLabel} ${ev.method.toUpperCase()} ${ev.url}`,
               );
+            }
+          }
+          break;
+        }
+        case "db_query": {
+          const endTs = ev.endTs ?? ev.ts;
+          if (endTs > lastEventTs) {
+            lastEventTs = endTs;
+          }
+          if (ev.error) {
+            errorCount += 1;
+            if (failurePreview === undefined) {
+              failurePreview = clipPreview(`DB (${ev.engine}): ${ev.error}`);
             }
           }
           break;

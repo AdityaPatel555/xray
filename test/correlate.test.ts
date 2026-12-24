@@ -436,4 +436,107 @@ describe("correlate timeline and dedupe", () => {
     const limited = listActionSummaries(events, { limit: 2 });
     expect(limited.map((s) => s.actionId)).toEqual(["a3", "a2"]);
   });
+
+  it("correlates db_query in channel order, keeps slow-only out of errors, and dedupes SQL failures", () => {
+    const base = 1_700_000_020_000;
+    const events: XrayEvent[] = [
+      {
+        id: "ui-db",
+        kind: "ui_action",
+        ts: base,
+        actionId: "a-db",
+        actionType: "click",
+        route: "/orders",
+        target: "button#create",
+      },
+      {
+        id: "http-db",
+        kind: "http",
+        ts: base + 10,
+        startTs: base + 10,
+        endTs: base + 260,
+        actionId: "a-db",
+        method: "POST",
+        url: "/api/orders",
+        status: 500,
+        durationMs: 250,
+      },
+      {
+        id: "db-err-1",
+        kind: "db_query",
+        ts: base + 50,
+        startTs: base + 40,
+        endTs: base + 50,
+        actionId: "a-db",
+        engine: "postgres",
+        sql: "INSERT INTO orders (id, email) VALUES (1, 'a@example.com')",
+        paramTypes: ["int", "string"],
+        durationMs: 10,
+        error: "column \"stripe_id\" does not exist",
+        errorCode: "42703",
+      },
+      {
+        id: "db-err-2",
+        kind: "db_query",
+        ts: base + 70,
+        startTs: base + 60,
+        endTs: base + 70,
+        engine: "postgres",
+        sql: "INSERT INTO orders (id, email) VALUES (2, 'b@example.com')",
+        paramTypes: ["int", "string"],
+        durationMs: 10,
+        error: "column \"stripe_id\" does not exist",
+        errorCode: "42703",
+      },
+      {
+        id: "db-slow-ok",
+        kind: "db_query",
+        ts: base + 250,
+        startTs: base + 50,
+        endTs: base + 250,
+        actionId: "a-db",
+        engine: "sqlite",
+        sql: "SELECT * FROM audit_logs",
+        durationMs: 200,
+        rowCount: 12,
+        slow: true,
+      },
+      {
+        id: "srv-db",
+        kind: "server_log",
+        ts: base + 80,
+        actionId: "a-db",
+        stream: "stderr",
+        level: "error",
+        category: "error_line",
+        message: "Order failed",
+      },
+    ];
+
+    const trace = correlateAction(events, { actionId: "a-db" });
+    expect(trace).not.toBeNull();
+    expect(trace!.steps.map((s) => s.channel)).toEqual([
+      "ui",
+      "http",
+      "db",
+      "db",
+      "db",
+      "server",
+    ]);
+
+    const summaries = listActionSummaries(events);
+    // 1 failing HTTP + 2 failing db_query + 1 server error (slow-only query excluded from errorCount)
+    expect(summaries[0]).toMatchObject({
+      actionId: "a-db",
+      errorCount: 4,
+      hasErrors: true,
+    });
+
+    const grouped = groupErrors(events, { sinceSeconds: 300, now: base + 1000 });
+    const dbGroups = grouped.groups.filter((g) => g.category === "db");
+    expect(dbGroups).toHaveLength(1);
+    expect(dbGroups[0]?.count).toBe(2);
+    expect(dbGroups[0]?.summary).toContain("DB [postgres 42703]");
+    expect(dbGroups[0]?.summary).toContain("params: int, string");
+  });
 });

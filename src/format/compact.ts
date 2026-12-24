@@ -3,6 +3,7 @@ import type {
   AssetErrorEvent,
   CausalTrace,
   ConsoleErrorEvent,
+  DbQueryEvent,
   ErrorGroup,
   HttpEvent,
   ServerLogEvent,
@@ -33,6 +34,7 @@ export interface FormatErrorsOptions {
 const CHANNEL_TAG: Record<TimelineChannel, string> = {
   ui: "[ui]     ",
   http: "[http]   ",
+  db: "[db]     ",
   server: "[server] ",
   console: "[console]",
   asset: "[asset]  ",
@@ -178,6 +180,51 @@ function formatStepLines(
         } else {
           omittedDetails = true;
         }
+      }
+      break;
+    }
+
+    case "db_query": {
+      const db = step.event as DbQueryEvent;
+      const statusLabel = db.error ? "ERROR" : db.slow ? "SLOW" : "OK";
+      const targetLabel =
+        db.model && db.operation
+          ? `${db.engine} ${db.model}.${db.operation}`
+          : db.engine;
+      const metaParts: string[] = [];
+      if (db.errorCode) {
+        metaParts.push(db.errorCode);
+      }
+      metaParts.push(`${db.durationMs}ms`);
+      if (db.rowCount !== undefined && !db.error) {
+        metaParts.push(`${db.rowCount} ${db.rowCount === 1 ? "row" : "rows"}`);
+      }
+      let paramSuffix = "";
+      if (db.paramTypes && db.paramTypes.length > 0) {
+        const cap = config.full ? 50 : 12;
+        const shown = db.paramTypes.slice(0, cap);
+        const more = db.paramTypes.length > cap ? ", ..." : "";
+        paramSuffix = ` params:[${shown.join(", ")}${more}]`;
+        if (db.paramTypes.length > cap) {
+          omittedDetails = true;
+        }
+      }
+      lines.push(
+        `${prefix}${targetLabel} ${statusLabel} (${metaParts.join(", ")})${paramSuffix}${corrSuffix}`,
+      );
+      const sqlCap = config.full ? 1200 : config.includeBodies ? 400 : 200;
+      const sqlClip = clipInline(db.sql, sqlCap);
+      if (sqlClip.clipped) {
+        omittedDetails = true;
+      }
+      lines.push(`${CONTINUATION_INDENT}sql: ${sqlClip.value}`);
+      if (db.error) {
+        const errCap = config.full ? 400 : 200;
+        const errClip = clipInline(db.error, errCap);
+        if (errClip.clipped) {
+          omittedDetails = true;
+        }
+        lines.push(`${CONTINUATION_INDENT}err: ${errClip.value}`);
       }
       break;
     }

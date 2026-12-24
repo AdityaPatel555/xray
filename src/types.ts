@@ -2,8 +2,11 @@ export type EventKind =
   | "ui_action"
   | "http"
   | "server_log"
+  | "db_query"
   | "console_error"
   | "asset_error";
+
+export type DbEngine = "postgres" | "sqlite" | "prisma";
 
 export interface BaseEvent {
   id: string;
@@ -48,6 +51,22 @@ export interface ServerLogEvent extends BaseEvent {
   raw?: string;
 }
 
+export interface DbQueryEvent extends BaseEvent {
+  kind: "db_query";
+  engine: DbEngine;
+  sql: string;
+  paramTypes?: string[];
+  durationMs: number;
+  startTs?: number;
+  endTs?: number;
+  error?: string;
+  errorCode?: string;
+  model?: string;
+  operation?: string;
+  rowCount?: number;
+  slow?: boolean;
+}
+
 export interface ConsoleErrorEvent extends BaseEvent {
   kind: "console_error";
   source: "console.error" | "window.onerror" | "unhandledrejection";
@@ -68,10 +87,11 @@ export type XrayEvent =
   | UiActionEvent
   | HttpEvent
   | ServerLogEvent
+  | DbQueryEvent
   | ConsoleErrorEvent
   | AssetErrorEvent;
 
-export type TimelineChannel = "ui" | "http" | "server" | "console" | "asset";
+export type TimelineChannel = "ui" | "http" | "server" | "db" | "console" | "asset";
 
 export interface TimelineStep {
   order: number;
@@ -90,7 +110,7 @@ export interface CausalTrace {
 
 export interface ErrorGroup {
   fingerprint: string;
-  category: "http" | "server" | "console" | "asset";
+  category: "http" | "server" | "db" | "console" | "asset";
   summary: string;
   location?: string;
   count: number;

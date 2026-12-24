@@ -36,6 +36,8 @@ export function generateBadgeCss(): string {
   --xb-warn-soft: rgba(251, 191, 36, 0.14);
   --xb-server: #c084fc;
   --xb-server-soft: rgba(192, 132, 252, 0.14);
+  --xb-db: #2dd4bf;
+  --xb-db-soft: rgba(45, 212, 191, 0.14);
   --xb-asset: #fb923c;
   --xb-asset-soft: rgba(251, 146, 60, 0.14);
   --xb-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -384,6 +386,11 @@ a:focus-visible {
   background: var(--xb-server-soft);
 }
 
+.xb-cat-db {
+  color: var(--xb-db);
+  background: var(--xb-db-soft);
+}
+
 .xb-cat-console {
   color: var(--xb-err-text);
   background: var(--xb-err-soft);
@@ -664,6 +671,9 @@ export function generateBadgeScript(options: BadgeScriptOptions = {}): string {
       if (ev.kind === "http" && (ev.status >= 400 || ev.status === 0 || Boolean(ev.error))) {
         return true;
       }
+      if (ev.kind === "db_query" && Boolean(ev.error)) {
+        return true;
+      }
       if (ev.kind === "server_log" && ev.level === "error") {
         return true;
       }
@@ -682,6 +692,7 @@ export function generateBadgeScript(options: BadgeScriptOptions = {}): string {
 
   function categoryClass(category) {
     if (category === "http") return "xb-cat xb-cat-http";
+    if (category === "db") return "xb-cat xb-cat-db";
     if (category === "server") return "xb-cat xb-cat-server";
     if (category === "console") return "xb-cat xb-cat-console";
     if (category === "asset") return "xb-cat xb-cat-asset";

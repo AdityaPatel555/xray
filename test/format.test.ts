@@ -307,4 +307,97 @@ describe("compact formatter", () => {
       "No recorded actions or runtime errors found. Trigger an interaction through the xray proxy first.",
     );
   });
+
+  it("formats [db] steps (ERROR, SLOW, OK) and includes DB errors in repro prompts", () => {
+    const now = 1_700_000_050_000;
+    const dbTrace: CausalTrace = {
+      actionId: "a-db",
+      startedAt: now - 2000,
+      action: {
+        id: "ui-1",
+        kind: "ui_action",
+        ts: now - 2000,
+        actionId: "a-db",
+        actionType: "click",
+        route: "/billing",
+        target: "button#save",
+      },
+      steps: [
+        {
+          order: 1,
+          channel: "ui",
+          ts: now - 2000,
+          event: {
+            id: "ui-1",
+            kind: "ui_action",
+            ts: now - 2000,
+            actionId: "a-db",
+            actionType: "click",
+            route: "/billing",
+            target: "button#save",
+          },
+        },
+        {
+          order: 2,
+          channel: "db",
+          ts: now - 1900,
+          event: {
+            id: "db-1",
+            kind: "db_query",
+            ts: now - 1900,
+            actionId: "a-db",
+            engine: "prisma",
+            model: "User",
+            operation: "update",
+            sql: 'UPDATE "User" SET "plan" = $1 WHERE "id" = $2',
+            paramTypes: ["string", "int"],
+            durationMs: 14,
+            error: "Unique constraint failed",
+            errorCode: "P2002",
+          },
+        },
+        {
+          order: 3,
+          channel: "db",
+          ts: now - 1600,
+          event: {
+            id: "db-2",
+            kind: "db_query",
+            ts: now - 1600,
+            actionId: "a-db",
+            engine: "postgres",
+            sql: "SELECT * FROM invoices",
+            durationMs: 245,
+            rowCount: 1,
+            slow: true,
+          },
+        },
+        {
+          order: 4,
+          channel: "db",
+          ts: now - 1500,
+          event: {
+            id: "db-3",
+            kind: "db_query",
+            ts: now - 1500,
+            actionId: "a-db",
+            engine: "sqlite",
+            sql: "SELECT 1",
+            durationMs: 1,
+            rowCount: 2,
+          },
+        },
+      ],
+    };
+
+    const text = formatCausalTrace(dbTrace, { now });
+    expect(text).toContain("2. [db]      prisma User.update ERROR (P2002, 14ms) params:[string, int]");
+    expect(text).toContain('sql: UPDATE "User" SET "plan" = $1 WHERE "id" = $2');
+    expect(text).toContain("err: Unique constraint failed");
+    expect(text).toContain("3. [db]      postgres SLOW (245ms, 1 row)");
+    expect(text).toContain("4. [db]      sqlite OK (1ms, 2 rows)");
+
+    const prompt = formatReproPrompt(dbTrace, { now });
+    expect(prompt).toContain("DB [prisma P2002]: Unique constraint failed");
+  });
 });

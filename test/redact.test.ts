@@ -267,4 +267,29 @@ describe("redact helpers", () => {
       { token: REDACTED },
     ]);
   });
+
+  it("redacts secrets in db_query SQL, paramTypes, error, and metadata", () => {
+    const dbEvent = {
+      id: "db-1",
+      kind: "db_query" as const,
+      ts: 1000,
+      engine: "postgres" as const,
+      sql: "SELECT * FROM users WHERE password = 'my-raw-password' AND api_key = 'sk-proj-abcdefghijkl1234'",
+      paramTypes: ["string", "password:string"],
+      durationMs: 25,
+      error: "ERROR: failed for Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijkl",
+      errorCode: "42703",
+      model: "User",
+      operation: "findUnique",
+    };
+
+    const redacted = redactEvent(dbEvent);
+    expect(redacted.sql).not.toContain("my-raw-password");
+    expect(redacted.sql).not.toContain("sk-proj-abcdefghijkl1234");
+    expect(redacted.sql).toContain(REDACTED);
+    expect(redacted.error).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(redacted.error).toContain(REDACTED);
+    expect(redacted.errorCode).toBe("42703");
+    expect(dbEvent.sql).toContain("my-raw-password");
+  });
 });

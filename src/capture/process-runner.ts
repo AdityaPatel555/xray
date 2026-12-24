@@ -7,10 +7,19 @@ import {
 import fs from "node:fs";
 import path from "node:path";
 import treeKill from "tree-kill";
+import { buildDbTapChildEnv } from "../db/preload-env.js";
 import type { RingBuffer } from "../store/ring-buffer.js";
 import type { ServerLogEvent } from "../types.js";
 import { LogParser, type LogParserOptions } from "./log-parser.js";
 import { PortDetector, stripAnsi, type DetectedPort } from "./port-detect.js";
+
+export interface DbTapProcessOptions {
+  ingestUrl: string;
+  token: string;
+  captureAll?: boolean;
+  slowMs?: number;
+  preloadPath?: string;
+}
 
 export interface DevCommandSpec {
   command: string;
@@ -33,6 +42,7 @@ export interface ProcessRunnerOptions {
   stderr?: NodeJS.WritableStream;
   shell?: boolean;
   excludePorts?: number[];
+  dbTap?: DbTapProcessOptions;
   logParserOptions?: Omit<LogParserOptions, "onEvent">;
   onEvent?: (event: ServerLogEvent) => void;
   onPortDetected?: (detected: DetectedPort) => void;
@@ -331,7 +341,8 @@ export function startProcessRunner(
   options: ProcessRunnerOptions,
 ): ProcessRunnerHandle {
   const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  const env = options.dbTap ? buildDbTapChildEnv(baseEnv, options.dbTap) : baseEnv;
   const passthrough = options.passthroughOutput ?? true;
   const stdoutDest = options.stdout ?? process.stdout;
   const stderrDest = options.stderr ?? process.stderr;

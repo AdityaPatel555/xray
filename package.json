@@ -19,6 +19,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./db-tap": {
+      "types": "./dist/db-tap.d.ts",
+      "import": "./dist/db-tap.js"
     }
   },
   "files": [

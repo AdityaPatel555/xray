@@ -276,6 +276,22 @@ program
     [],
   )
   .option("--badge", "Inject an optional floating corner badge into proxied HTML pages", false)
+  .option(
+    "--db-tap",
+    "Enable Postgres/SQLite/Prisma query tap (failing + slow >=200ms queries)",
+    false,
+  )
+  .option(
+    "--db-tap-all",
+    "Enable DB query tap and capture every query (implies --db-tap)",
+    false,
+  )
+  .option(
+    "--db-tap-slow-ms <ms>",
+    "Slow-query threshold in milliseconds for --db-tap",
+    (raw) => parsePositiveInt(raw, "db-tap-slow-ms", 1, 60_000),
+    200,
+  )
   .option("--no-open", "Do not auto-open the proxy URL in the default browser")
   .argument("[devCmd...]", "Dev server command to run (auto-detected if omitted)")
   .action(
@@ -287,6 +303,9 @@ program
         target?: string;
         allowHeaderOrigins: string[];
         badge: boolean;
+        dbTap: boolean;
+        dbTapAll: boolean;
+        dbTapSlowMs: number;
         open: boolean;
       },
     ) => {
@@ -335,40 +354,84 @@ program
           cmdLabel = spec.label;
         }
 
-        runner = startProcessRunner({
-          command,
-          cwd,
-          store,
-          passthroughOutput: true,
-          excludePorts: options.port > 0 ? [options.port] : [],
-        });
+        const dbTapEnabled = options.dbTap || options.dbTapAll;
+        if (dbTapEnabled) {
+          proxy = await startProxyServer({
+            ...(options.target !== undefined
+              ? { target: normalizeTargetUrl(options.target) }
+              : {}),
+            port: options.port,
+            host: options.host,
+            store,
+            dbTap: true,
+            ...(options.allowHeaderOrigins.length > 0
+              ? { allowHeaderOrigins: options.allowHeaderOrigins }
+              : {}),
+            ...(options.badge ? { badge: true } : {}),
+          });
 
-        let targetUrl: string;
-        if (options.target !== undefined) {
-          targetUrl = normalizeTargetUrl(options.target);
-        } else {
-          process.stderr.write(
-            `[xray] starting ${cmdLabel}, waiting for listening port...\n`,
-          );
-          const detected = await runner.waitForPort();
-          if (options.port !== 0 && detected.port === options.port) {
-            throw new Error(
-              `Dev server bound to port ${detected.port}, which matches the xray proxy port. Re-run with a different --port.`,
+          runner = startProcessRunner({
+            command,
+            cwd,
+            store,
+            passthroughOutput: true,
+            excludePorts: [proxy.port],
+            dbTap: {
+              ingestUrl: `${proxy.url}/__xray/ingest`,
+              token: proxy.dbTapToken!,
+              captureAll: options.dbTapAll,
+              slowMs: options.dbTapSlowMs,
+            },
+          });
+
+          if (options.target === undefined) {
+            process.stderr.write(
+              `[xray] starting ${cmdLabel}, waiting for listening port...\n`,
             );
+            const detected = await runner.waitForPort();
+            if (detected.port === proxy.port) {
+              throw new Error(
+                `Dev server bound to port ${detected.port}, which matches the xray proxy port. Re-run with a different --port.`,
+              );
+            }
+            proxy.setTarget(detected.url);
           }
-          targetUrl = detected.url;
-        }
+        } else {
+          runner = startProcessRunner({
+            command,
+            cwd,
+            store,
+            passthroughOutput: true,
+            excludePorts: options.port > 0 ? [options.port] : [],
+          });
 
-        proxy = await startProxyServer({
-          target: targetUrl,
-          port: options.port,
-          host: options.host,
-          store,
-          ...(options.allowHeaderOrigins.length > 0
-            ? { allowHeaderOrigins: options.allowHeaderOrigins }
-            : {}),
-          ...(options.badge ? { badge: true } : {}),
-        });
+          let targetUrl: string;
+          if (options.target !== undefined) {
+            targetUrl = normalizeTargetUrl(options.target);
+          } else {
+            process.stderr.write(
+              `[xray] starting ${cmdLabel}, waiting for listening port...\n`,
+            );
+            const detected = await runner.waitForPort();
+            if (options.port !== 0 && detected.port === options.port) {
+              throw new Error(
+                `Dev server bound to port ${detected.port}, which matches the xray proxy port. Re-run with a different --port.`,
+              );
+            }
+            targetUrl = detected.url;
+          }
+
+          proxy = await startProxyServer({
+            target: targetUrl,
+            port: options.port,
+            host: options.host,
+            store,
+            ...(options.allowHeaderOrigins.length > 0
+              ? { allowHeaderOrigins: options.allowHeaderOrigins }
+              : {}),
+            ...(options.badge ? { badge: true } : {}),
+          });
+        }
 
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
@@ -376,6 +439,11 @@ program
         process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
         if (options.badge) {
           process.stderr.write("[xray] corner badge: enabled (--badge)\n");
+        }
+        if (dbTapEnabled) {
+          process.stderr.write(
+            `[xray] db-tap: enabled (${options.dbTapAll ? "all queries" : `errors + slow >=${options.dbTapSlowMs}ms`})\n`,
+          );
         }
 
         if (options.open) {
@@ -410,6 +478,15 @@ program
     [],
   )
   .option("--badge", "Inject an optional floating corner badge into proxied HTML pages", false)
+  .option(
+    "--db-tap",
+    "Enable token-gated db_query ingestion for @adityapatel555/xray/db-tap",
+    false,
+  )
+  .option(
+    "--db-tap-token <token>",
+    "Explicit X-Xray-Token for --db-tap ingestion (implies --db-tap)",
+  )
   .action(
     async (
       rawTargetUrl: string,
@@ -418,6 +495,8 @@ program
         host: string;
         allowHeaderOrigins: string[];
         badge: boolean;
+        dbTap: boolean;
+        dbTapToken?: string;
       },
     ) => {
       const cwd = process.cwd();
@@ -445,6 +524,7 @@ program
 
       try {
         const targetUrl = normalizeTargetUrl(rawTargetUrl);
+        const dbTapEnabled = options.dbTap || options.dbTapToken !== undefined;
         proxy = await startProxyServer({
           target: targetUrl,
           port: options.port,
@@ -454,6 +534,10 @@ program
             ? { allowHeaderOrigins: options.allowHeaderOrigins }
             : {}),
           ...(options.badge ? { badge: true } : {}),
+          ...(dbTapEnabled ? { dbTap: true } : {}),
+          ...(options.dbTapToken !== undefined
+            ? { dbTapToken: options.dbTapToken }
+            : {}),
         });
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
@@ -461,6 +545,11 @@ program
         process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
         if (options.badge) {
           process.stderr.write("[xray] corner badge: enabled (--badge)\n");
+        }
+        if (dbTapEnabled) {
+          process.stderr.write(
+            `[xray] db-tap: enabled (XRAY_INGEST_URL=${proxy.url}/__xray/ingest XRAY_DB_TAP_TOKEN=${proxy.dbTapToken})\n`,
+          );
         }
       } catch (err) {
         process.stderr.write(

@@ -19,4 +19,22 @@ export default defineConfig([
     clean: false,
     sourcemap: true,
   },
+  {
+    name: "db-tap",
+    entry: { "db-tap": "src/db/index.ts" },
+    format: ["esm"],
+    target: "node20",
+    dts: true,
+    clean: false,
+    sourcemap: true,
+  },
+  {
+    name: "db-tap-preload",
+    entry: { "db-tap-preload": "src/db/preload.ts" },
+    format: ["esm"],
+    target: "node20",
+    dts: false,
+    clean: false,
+    sourcemap: true,
+  },
 ]);

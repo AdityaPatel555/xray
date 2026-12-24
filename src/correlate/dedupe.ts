@@ -1,6 +1,7 @@
 import type {
   AssetErrorEvent,
   ConsoleErrorEvent,
+  DbQueryEvent,
   ErrorGroup,
   HttpEvent,
   ServerLogEvent,
@@ -36,9 +37,10 @@ const LONG_HEX_SEG_RE = /^[0-9a-f]{24,}$/i;
 
 const CATEGORY_PRIORITY: Record<ErrorGroup["category"], number> = {
   http: 0,
-  server: 1,
-  console: 2,
-  asset: 3,
+  db: 1,
+  server: 2,
+  console: 3,
+  asset: 4,
 };
 
 const ASSET_HTTP_WINDOW_MS = 2000;
@@ -204,20 +206,43 @@ function pickDisplayAssetUrl(rawUrl: string): string {
   return extractPathOnly(rawUrl);
 }
 
-function inferActionIdForServerLog(
-  log: ServerLogEvent,
+function normalizeSqlForFingerprint(sql: string): string {
+  return sql
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/'(?:''|[^'])*'/g, ":?")
+    .replace(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+      ":uuid",
+    )
+    .replace(/\b\d+\b/g, ":n")
+    .slice(0, 120);
+}
+
+function clipSqlPreview(sql: string, maxLen = 90): string {
+  const compact = sql.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) {
+    return compact;
+  }
+  return `${compact.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+function inferActionIdForTimestamp(
+  ts: number,
+  explicitActionId: string | undefined,
   allHttpEvents: readonly HttpEvent[],
   preMs: number,
   postMs: number,
 ): string | undefined {
-  if (log.actionId !== undefined) {
-    return log.actionId;
+  if (explicitActionId !== undefined) {
+    return explicitActionId;
   }
   const overlapping = allHttpEvents.filter(
     (http) =>
       http.actionId !== undefined &&
-      log.ts >= http.startTs - preMs &&
-      log.ts <= http.endTs + postMs,
+      ts >= http.startTs - preMs &&
+      ts <= http.endTs + postMs,
   );
   if (overlapping.length === 1) {
     return overlapping[0]?.actionId;
@@ -286,6 +311,7 @@ export function groupErrors(
 
   const allHttpEvents: HttpEvent[] = [];
   const inWindowHttp: HttpEvent[] = [];
+  const inWindowDbErrors: DbQueryEvent[] = [];
   const inWindowServerErrors: ServerLogEvent[] = [];
   const inWindowConsole: ConsoleErrorEvent[] = [];
   const inWindowAssets: AssetErrorEvent[] = [];
@@ -306,6 +332,11 @@ export function groupErrors(
         }
         break;
       }
+      case "db_query":
+        if (event.error) {
+          inWindowDbErrors.push(event);
+        }
+        break;
       case "server_log":
         if (event.level === "error") {
           inWindowServerErrors.push(event);
@@ -435,6 +466,38 @@ export function groupErrors(
     });
   }
 
+  for (const db of inWindowDbErrors) {
+    const errText = db.error ?? "Database error";
+    const cleanMsg = cleanSingleLineMessage(errText);
+    const codePart = db.errorCode ? ` ${db.errorCode}` : "";
+    const sqlPreview = clipSqlPreview(db.sql, 90);
+    const paramPart =
+      db.paramTypes && db.paramTypes.length > 0
+        ? ` (params: ${db.paramTypes.slice(0, 6).join(", ")}${db.paramTypes.length > 6 ? ", ..." : ""})`
+        : "";
+    const summary = `DB [${db.engine}${codePart}] ${cleanMsg} | ${sqlPreview}${paramPart}`;
+    const fingerprint = `db|${db.engine}|${db.errorCode ?? ""}|${normalizeMessageForFingerprint(cleanMsg)}|${normalizeSqlForFingerprint(db.sql)}`;
+    const location =
+      db.model && db.operation ? `${db.model}.${db.operation}` : undefined;
+    const actionId = inferActionIdForTimestamp(
+      db.startTs ?? db.ts,
+      db.actionId,
+      allHttpEvents,
+      preMs,
+      postMs,
+    );
+
+    addToGroupMap(groupsMap, {
+      fingerprint,
+      category: "db",
+      summary,
+      ...(location !== undefined ? { location } : {}),
+      ts: db.ts,
+      ...(actionId !== undefined ? { actionId } : {}),
+      sampleEvent: db,
+    });
+  }
+
   for (const log of inWindowServerErrors) {
     if (absorbedServerIds.has(log.id)) {
       continue;
@@ -445,7 +508,13 @@ export function groupErrors(
     const label = log.category === "sql_error" ? "SQL" : "server";
     const summary = `${label} ${cleanMsg}`;
     const fingerprint = `server|${log.category}|${normalizeMessageForFingerprint(cleanMsg)}|${location ?? ""}`;
-    const actionId = inferActionIdForServerLog(log, allHttpEvents, preMs, postMs);
+    const actionId = inferActionIdForTimestamp(
+      log.ts,
+      log.actionId,
+      allHttpEvents,
+      preMs,
+      postMs,
+    );
 
     addToGroupMap(groupsMap, {
       fingerprint,

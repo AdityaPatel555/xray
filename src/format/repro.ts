@@ -3,6 +3,7 @@ import type {
   AssetErrorEvent,
   CausalTrace,
   ConsoleErrorEvent,
+  DbQueryEvent,
   ErrorGroup,
   HttpEvent,
   ServerLogEvent,
@@ -49,6 +50,16 @@ function extractFailureSummaries(trace: CausalTrace): string[] {
           const statusLabel = ev.status > 0 ? String(ev.status) : "ERR";
           const errPart = ev.error ? ` (${clipInline(ev.error, 80)})` : "";
           summaries.push(`HTTP ${statusLabel} ${ev.method.toUpperCase()} ${ev.url}${errPart}`);
+        }
+        break;
+      }
+      case "db_query": {
+        const ev = step.event as DbQueryEvent;
+        if (ev.error) {
+          const codePart = ev.errorCode ? ` ${ev.errorCode}` : "";
+          summaries.push(
+            `DB [${ev.engine}${codePart}]: ${clipInline(ev.error, 100)}`,
+          );
         }
         break;
       }

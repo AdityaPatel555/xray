@@ -339,6 +339,23 @@ export function redactEvent<T extends XrayEvent>(event: T): T {
         ...(event.raw !== undefined ? { raw: redactText(event.raw) } : {}),
       } as T;
 
+    case "db_query":
+      return {
+        ...event,
+        sql: redactText(event.sql),
+        ...(event.paramTypes !== undefined
+          ? { paramTypes: event.paramTypes.map((p) => redactText(p)) }
+          : {}),
+        ...(event.error !== undefined ? { error: redactText(event.error) } : {}),
+        ...(event.errorCode !== undefined
+          ? { errorCode: redactText(event.errorCode) }
+          : {}),
+        ...(event.model !== undefined ? { model: redactText(event.model) } : {}),
+        ...(event.operation !== undefined
+          ? { operation: redactText(event.operation) }
+          : {}),
+      } as T;
+
     case "console_error":
       return {
         ...event,

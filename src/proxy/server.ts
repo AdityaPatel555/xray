@@ -19,6 +19,8 @@ import { RingBuffer } from "../store/ring-buffer.js";
 import type {
   AssetErrorEvent,
   ConsoleErrorEvent,
+  DbEngine,
+  DbQueryEvent,
   HttpEvent,
   UiActionEvent,
   XrayEvent,
@@ -39,9 +41,15 @@ export const DEFAULT_MAX_BODY_CAPTURE_BYTES = 16_384;
 
 const MAX_INGEST_BYTES = 256 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const MAX_DB_SQL_LEN = 2000;
+const MAX_DB_ERROR_LEN = 1000;
+const MAX_DB_ERROR_CODE_LEN = 40;
+const MAX_DB_META_LEN = 80;
+const MAX_DB_PARAM_TYPES = 50;
+const MAX_DB_PARAM_TAG_LEN = 48;
 
 export interface ProxyServerOptions {
-  target: string;
+  target?: string;
   port?: number;
   host?: string;
   store?: RingBuffer;
@@ -50,6 +58,8 @@ export interface ProxyServerOptions {
   actionWindowMs?: number;
   maxBodyCaptureBytes?: number;
   badge?: boolean;
+  dbTap?: boolean;
+  dbTapToken?: string;
   onEvent?: (event: XrayEvent) => void;
   onError?: (err: Error) => void;
 }
@@ -59,9 +69,38 @@ export interface ProxyServerHandle {
   port: number;
   host: string;
   url: string;
-  targetUrl: URL;
+  readonly targetUrl: URL;
+  readonly dbTapToken?: string;
+  setTarget: (target: string) => void;
   store: RingBuffer;
   close: () => Promise<void>;
+}
+
+function parseValidatedTargetUrl(target: string): URL {
+  const parsed = new URL(target);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Unsupported proxy target protocol: ${parsed.protocol} (expected http: or https:)`,
+    );
+  }
+  return parsed;
+}
+
+function isValidDbTapToken(
+  headerVal: string | string[] | undefined,
+  expected: string,
+): boolean {
+  const raw = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (typeof raw !== "string") {
+    return false;
+  }
+  const provided = raw.trim();
+  if (provided.length === 0) {
+    return false;
+  }
+  const providedDigest = crypto.createHash("sha256").update(provided).digest();
+  const expectedDigest = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
 }
 
 function makeEventId(prefix: string): string {
@@ -394,6 +433,93 @@ function normalizeIngestedEvent(item: unknown): XrayEvent | null {
     return event;
   }
 
+  if (kind === "db_query") {
+    const engine = record["engine"];
+    const sqlRaw = record["sql"];
+    const durationRaw = record["durationMs"];
+    if (
+      (engine !== "postgres" && engine !== "sqlite" && engine !== "prisma") ||
+      typeof sqlRaw !== "string" ||
+      typeof durationRaw !== "number" ||
+      !Number.isFinite(durationRaw) ||
+      durationRaw < 0
+    ) {
+      return null;
+    }
+
+    const sql = sqlRaw.trim().slice(0, MAX_DB_SQL_LEN);
+    if (sql.length === 0) {
+      return null;
+    }
+
+    const paramTypes = Array.isArray(record["paramTypes"])
+      ? record["paramTypes"]
+          .filter((item): item is string => typeof item === "string")
+          .slice(0, MAX_DB_PARAM_TYPES)
+          .map((item) =>
+            item.replace(/[\r\n]+/g, " ").trim().slice(0, MAX_DB_PARAM_TAG_LEN),
+          )
+          .filter((item) => item.length > 0)
+      : undefined;
+
+    const startTs =
+      typeof record["startTs"] === "number" && Number.isFinite(record["startTs"])
+        ? record["startTs"]
+        : undefined;
+    const endTs =
+      typeof record["endTs"] === "number" && Number.isFinite(record["endTs"])
+        ? record["endTs"]
+        : undefined;
+    const rowCount =
+      typeof record["rowCount"] === "number" &&
+      Number.isFinite(record["rowCount"]) &&
+      record["rowCount"] >= 0
+        ? Math.round(record["rowCount"])
+        : undefined;
+    const error =
+      typeof record["error"] === "string" && record["error"].trim().length > 0
+        ? record["error"].trim().slice(0, MAX_DB_ERROR_LEN)
+        : undefined;
+    const errorCode =
+      typeof record["errorCode"] === "string" &&
+      record["errorCode"].trim().length > 0
+        ? record["errorCode"].replace(/[\r\n]+/g, " ").trim().slice(0, MAX_DB_ERROR_CODE_LEN)
+        : undefined;
+    const model =
+      typeof record["model"] === "string" && record["model"].trim().length > 0
+        ? record["model"].replace(/[\r\n]+/g, " ").trim().slice(0, MAX_DB_META_LEN)
+        : undefined;
+    const operation =
+      typeof record["operation"] === "string" &&
+      record["operation"].trim().length > 0
+        ? record["operation"].replace(/[\r\n]+/g, " ").trim().slice(0, MAX_DB_META_LEN)
+        : undefined;
+    const slow = record["slow"] === true ? true : undefined;
+
+    const event: DbQueryEvent = {
+      id:
+        typeof record["id"] === "string" && record["id"]
+          ? record["id"]
+          : makeEventId("db"),
+      kind: "db_query",
+      ts,
+      ...(actionId !== undefined ? { actionId } : {}),
+      engine: engine as DbEngine,
+      sql,
+      ...(paramTypes !== undefined && paramTypes.length > 0 ? { paramTypes } : {}),
+      durationMs: Math.max(0, Math.round(durationRaw)),
+      ...(startTs !== undefined ? { startTs } : {}),
+      ...(endTs !== undefined ? { endTs } : {}),
+      ...(error !== undefined ? { error } : {}),
+      ...(errorCode !== undefined ? { errorCode } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(operation !== undefined ? { operation } : {}),
+      ...(rowCount !== undefined ? { rowCount } : {}),
+      ...(slow === true ? { slow: true } : {}),
+    };
+    return event;
+  }
+
   return null;
 }
 
@@ -440,16 +566,30 @@ function readBoundedBody(
 
 export function createProxyServer(options: ProxyServerOptions): {
   server: http.Server;
-  targetUrl: URL;
+  readonly targetUrl: URL;
+  readonly dbTapToken?: string;
+  setTarget: (target: string) => void;
   store: RingBuffer;
   close: () => Promise<void>;
 } {
-  const targetUrl = new URL(options.target);
-  if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") {
-    throw new Error(
-      `Unsupported proxy target protocol: ${targetUrl.protocol} (expected http: or https:)`,
-    );
-  }
+  let targetReady = options.target !== undefined;
+  let currentTargetUrl =
+    options.target !== undefined
+      ? parseValidatedTargetUrl(options.target)
+      : new URL("http://127.0.0.1:0");
+
+  const setTarget = (target: string): void => {
+    currentTargetUrl = parseValidatedTargetUrl(target);
+    targetReady = true;
+  };
+
+  const explicitToken = options.dbTapToken?.trim();
+  const dbTapToken =
+    options.dbTap === true || (explicitToken !== undefined && explicitToken.length > 0)
+      ? explicitToken && explicitToken.length > 0
+        ? explicitToken
+        : crypto.randomBytes(24).toString("hex")
+      : undefined;
 
   const store =
     options.store ??
@@ -479,7 +619,8 @@ export function createProxyServer(options: ProxyServerOptions): {
   const activeSockets = new Set<Duplex>();
   const uiHandler = createUiRouteHandler({
     store,
-    targetUrl,
+    targetUrl: currentTargetUrl,
+    getTargetUrl: () => (targetReady ? currentTargetUrl : null),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
 
@@ -543,6 +684,26 @@ export function createProxyServer(options: ProxyServerOptions): {
         rawItems = [parsed];
       }
 
+      const hasDbQuery = rawItems.some(
+        (item) =>
+          item !== null &&
+          typeof item === "object" &&
+          !Array.isArray(item) &&
+          (item as Record<string, unknown>)["kind"] === "db_query",
+      );
+      if (hasDbQuery) {
+        if (!dbTapToken) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("db-tap disabled");
+          return;
+        }
+        if (!isValidDbTapToken(req.headers["x-xray-token"], dbTapToken)) {
+          res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Invalid or missing X-Xray-Token");
+          return;
+        }
+      }
+
       const valid: XrayEvent[] = [];
       for (const item of rawItems) {
         const event = normalizeIngestedEvent(item);
@@ -569,6 +730,16 @@ export function createProxyServer(options: ProxyServerOptions): {
     req: IncomingMessage,
     clientRes: ServerResponse,
   ): void => {
+    if (!targetReady) {
+      clientRes.writeHead(503, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      clientRes.end("xray: waiting for dev server to start...");
+      return;
+    }
+
+    const activeTargetUrl = currentTargetUrl;
     const startTs = Date.now();
     const method = req.method ?? "GET";
     const rawUrl = req.url ?? "/";
@@ -585,14 +756,14 @@ export function createProxyServer(options: ProxyServerOptions): {
       }
       upstreamHeaders[key] = Array.isArray(value) ? [...value] : value;
     }
-    upstreamHeaders["host"] = targetUrl.host;
+    upstreamHeaders["host"] = activeTargetUrl.host;
 
     if (isHtmlLikelyRequest(req.headers, method)) {
       upstreamHeaders["accept-encoding"] = "identity";
     }
 
-    const isSecure = targetUrl.protocol === "https:";
-    const upstreamPath = joinTargetPath(targetUrl.pathname, rawUrl);
+    const isSecure = activeTargetUrl.protocol === "https:";
+    const upstreamPath = joinTargetPath(activeTargetUrl.pathname, rawUrl);
     const requestFn = isSecure ? https.request : http.request;
 
     const reqTap = new BodyTap(maxBodyCaptureBytes);
@@ -638,9 +809,9 @@ export function createProxyServer(options: ProxyServerOptions): {
 
     const proxyReq = requestFn(
       {
-        protocol: targetUrl.protocol,
-        hostname: targetUrl.hostname,
-        port: targetUrl.port || (isSecure ? 443 : 80),
+        protocol: activeTargetUrl.protocol,
+        hostname: activeTargetUrl.hostname,
+        port: activeTargetUrl.port || (isSecure ? 443 : 80),
         method,
         path: upstreamPath,
         headers: upstreamHeaders,
@@ -651,7 +822,7 @@ export function createProxyServer(options: ProxyServerOptions): {
         const outHeaders = copyOutgoingHeaders(proxyRes.headers);
         const rewrittenLocation = rewriteLocationHeader(
           proxyRes.headers["location"],
-          targetUrl,
+          activeTargetUrl,
           req.headers.host,
         );
         if (rewrittenLocation !== undefined) {
@@ -874,8 +1045,12 @@ export function createProxyServer(options: ProxyServerOptions): {
   });
 
   server.on("upgrade", (req, socket, head) => {
+    if (!targetReady) {
+      socket.destroy();
+      return;
+    }
     handleWebSocketUpgrade(req, socket, head, {
-      targetUrl,
+      targetUrl: currentTargetUrl,
       activeSockets,
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
@@ -910,7 +1085,16 @@ export function createProxyServer(options: ProxyServerOptions): {
       });
     });
 
-  return { server, targetUrl, store, close };
+  return {
+    server,
+    get targetUrl() {
+      return currentTargetUrl;
+    },
+    ...(dbTapToken !== undefined ? { dbTapToken } : {}),
+    setTarget,
+    store,
+    close,
+  };
 }
 
 export function startProxyServer(
@@ -918,7 +1102,8 @@ export function startProxyServer(
 ): Promise<ProxyServerHandle> {
   const host = options.host ?? DEFAULT_PROXY_HOST;
   const port = options.port ?? DEFAULT_PROXY_PORT;
-  const { server, targetUrl, store, close } = createProxyServer(options);
+  const created = createProxyServer(options);
+  const { server, store, close, setTarget, dbTapToken } = created;
 
   return new Promise((resolve, reject) => {
     const onError = (err: Error): void => {
@@ -935,7 +1120,11 @@ export function startProxyServer(
         port: resolvedPort,
         host,
         url: `http://${host}:${resolvedPort}`,
-        targetUrl,
+        get targetUrl() {
+          return created.targetUrl;
+        },
+        ...(dbTapToken !== undefined ? { dbTapToken } : {}),
+        setTarget,
         store,
         close,
       });

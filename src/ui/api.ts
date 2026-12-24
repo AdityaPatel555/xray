@@ -28,6 +28,7 @@ const UI_CSP =
 export interface UiRouteHandlerOptions {
   store: RingBuffer;
   targetUrl: URL;
+  getTargetUrl?: () => URL | null;
   onError?: (err: Error) => void;
   heartbeatMs?: number;
   watchPollMs?: number;
@@ -232,6 +233,8 @@ function isFailingEvent(ev: XrayEvent): boolean {
   switch (ev.kind) {
     case "http":
       return ev.status >= 400 || ev.status === 0 || Boolean(ev.error);
+    case "db_query":
+      return Boolean(ev.error);
     case "server_log":
       return ev.level === "error";
     case "console_error":
@@ -245,15 +248,34 @@ function isFailingEvent(ev: XrayEvent): boolean {
 export function createUiRouteHandler(
   options: UiRouteHandlerOptions,
 ): UiRouteHandler {
-  const { store, targetUrl } = options;
+  const { store, targetUrl, getTargetUrl } = options;
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const watchPollMs = options.watchPollMs ?? DEFAULT_WATCH_POLL_MS;
   const maxSseClients = options.maxSseClients ?? DEFAULT_MAX_SSE_CLIENTS;
 
-  const htmlBuffer = Buffer.from(
-    generateUiHtml({ targetOrigin: targetUrl.origin }),
+  const resolveTargetOrigin = (): string => {
+    if (getTargetUrl) {
+      return getTargetUrl()?.origin ?? "(starting...)";
+    }
+    return targetUrl.origin;
+  };
+
+  let cachedOrigin = resolveTargetOrigin();
+  let htmlBuffer = Buffer.from(
+    generateUiHtml({ targetOrigin: cachedOrigin }),
     "utf8",
   );
+  const getHtmlBuffer = (): Buffer => {
+    const currentOrigin = resolveTargetOrigin();
+    if (currentOrigin !== cachedOrigin) {
+      cachedOrigin = currentOrigin;
+      htmlBuffer = Buffer.from(
+        generateUiHtml({ targetOrigin: cachedOrigin }),
+        "utf8",
+      );
+    }
+    return htmlBuffer;
+  };
   const cssBuffer = Buffer.from(generateUiCss(), "utf8");
   const jsBuffer = Buffer.from(generateUiScript(), "utf8");
 
@@ -391,7 +413,7 @@ export function createUiRouteHandler(
         sendMethodNotAllowed(res, "GET, HEAD");
         return true;
       }
-      sendBuffer(res, method, htmlBuffer, {
+      sendBuffer(res, method, getHtmlBuffer(), {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": UI_CSP,
       });
@@ -434,7 +456,7 @@ export function createUiRouteHandler(
         const actions = listActionSummaries(events, { limit });
         sendJson(res, 200, {
           now,
-          targetOrigin: targetUrl.origin,
+          targetOrigin: resolveTargetOrigin(),
           stats,
           actions,
         });

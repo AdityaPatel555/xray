@@ -627,4 +627,19 @@ describe("local timeline viewer UI and APIs", () => {
     expect(createdTags).not.toContain("img");
     expect(textContents.some((t) => t.includes(xssPayload))).toBe(true);
   });
+
+  it("includes db_query rendering rules and classifies failing db_query events without innerHTML", async () => {
+    const uiRes = await fetch(`${proxy!.url}/__xray/ui.js`);
+    expect(uiRes.status).toBe(200);
+    const js = await uiRes.text();
+    expect(js).toContain('ev.kind === "db_query"');
+    expect(js).toContain('if (category === "db") return "badge badge-db"');
+    expect(js).not.toContain("innerHTML");
+
+    const cssRes = await fetch(`${proxy!.url}/__xray/ui.css`);
+    expect(cssRes.status).toBe(200);
+    const css = await cssRes.text();
+    expect(css).toContain("--ch-db: #2dd4bf;");
+    expect(css).toContain(".step-marker.ch-db");
+  });
 });

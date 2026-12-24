@@ -61,10 +61,12 @@ export function generateUiCss(): string {
   --ch-err: #f87171;
   --ch-err-soft: rgba(248, 113, 113, 0.14);
   --ch-server: #c084fc;
+  --ch-db: #2dd4bf;
   --ch-asset: #fb923c;
   --ch-ok-soft: rgba(52, 211, 153, 0.14);
   --ch-warn-soft: rgba(251, 191, 36, 0.14);
   --ch-server-soft: rgba(192, 132, 252, 0.14);
+  --ch-db-soft: rgba(45, 212, 191, 0.14);
   --ch-asset-soft: rgba(251, 146, 60, 0.14);
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -598,6 +600,12 @@ summary:focus-visible {
   color: var(--ch-server);
 }
 
+.badge-db {
+  background: var(--ch-db-soft);
+  border-color: rgba(45, 212, 191, 0.32);
+  color: var(--ch-db);
+}
+
 .badge-asset {
   background: var(--ch-asset-soft);
   border-color: rgba(251, 146, 60, 0.32);
@@ -815,6 +823,16 @@ summary:focus-visible {
 .step-marker.ch-server {
   border-color: var(--ch-server);
   color: var(--ch-server);
+}
+
+.step-marker.ch-db {
+  border-color: var(--ch-db);
+  color: var(--ch-db);
+}
+
+.step-marker.ch-db.is-error {
+  border-color: var(--ch-err);
+  color: var(--ch-err);
 }
 
 .step-marker.ch-console {
@@ -1321,6 +1339,7 @@ export function generateUiScript(): string {
 
   function categoryBadgeClass(category) {
     if (category === "http") return "badge badge-ok";
+    if (category === "db") return "badge badge-db";
     if (category === "server") return "badge badge-server";
     if (category === "console") return "badge badge-err";
     if (category === "asset") return "badge badge-asset";
@@ -1773,6 +1792,7 @@ export function generateUiScript(): string {
     const ev = step.event;
     const isErr =
       (ev.kind === "http" && (ev.status >= 400 || ev.status === 0 || Boolean(ev.error))) ||
+      (ev.kind === "db_query" && Boolean(ev.error)) ||
       (ev.kind === "server_log" && ev.level === "error") ||
       ev.kind === "console_error" ||
       ev.kind === "asset_error";
@@ -1879,6 +1899,43 @@ export function generateUiScript(): string {
             resHeaderTable,
           ),
         );
+      }
+    } else if (ev.kind === "db_query") {
+      headItems.push(el("span", { className: "badge badge-mono", text: ev.engine }));
+      if (ev.model && ev.operation) {
+        headItems.push(
+          el("span", { className: "badge badge-component", text: ev.model + "." + ev.operation }),
+        );
+      }
+      const dbStatusText = ev.error ? "ERROR" : ev.slow ? "SLOW" : "OK";
+      const dbStatusClass = ev.error
+        ? "badge badge-err badge-mono"
+        : ev.slow
+          ? "badge badge-warn badge-mono"
+          : "badge badge-ok badge-mono";
+      headItems.push(el("span", { className: dbStatusClass, text: dbStatusText }));
+      if (ev.errorCode) {
+        headItems.push(el("span", { className: "badge badge-err badge-mono", text: ev.errorCode }));
+      }
+      headItems.push(el("span", { className: "age-text", text: ev.durationMs + "ms" }));
+      if (typeof ev.rowCount === "number" && !ev.error) {
+        headItems.push(
+          el("span", {
+            className: "age-text",
+            text: ev.rowCount + (ev.rowCount === 1 ? " row" : " rows"),
+          }),
+        );
+      }
+      if (Array.isArray(ev.paramTypes) && ev.paramTypes.length > 0) {
+        const paramChips = [el("span", { className: "age-text", text: "params:" })];
+        for (const t of ev.paramTypes) {
+          paramChips.push(el("span", { className: "badge badge-mono", text: t }));
+        }
+        bodyItems.push(el("div", { className: "chip-row" }, paramChips));
+      }
+      bodyItems.push(el("pre", { className: "code-block", text: ev.sql }));
+      if (ev.error) {
+        bodyItems.push(el("div", { className: "step-message is-error", text: ev.error }));
       }
     } else if (ev.kind === "server_log") {
       headItems.push(el("span", { className: "badge badge-mono", text: ev.category }));

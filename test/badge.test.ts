@@ -799,5 +799,8 @@ describe("corner badge proxy integration", () => {
     const csp = String(page.headers["content-security-policy"]);
     expect(csp).toContain("style-src 'self'");
     expect(csp).not.toContain("unsafe-inline");
+    expect(cssGet.body.toString("utf8")).toContain(".xb-cat-db");
+    expect(jsGet.body.toString("utf8")).toContain('ev.kind === "db_query"');
+    expect(jsGet.body.toString("utf8")).toContain('if (category === "db") return "xb-cat xb-cat-db"');
   });
 });
