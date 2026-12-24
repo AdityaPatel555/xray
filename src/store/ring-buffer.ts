@@ -13,6 +13,12 @@ export interface RingBufferOptions {
   maxActions?: number;
 }
 
+export type RingBufferChange =
+  | { type: "append"; events: XrayEvent[] }
+  | { type: "clear" };
+
+export type RingBufferListener = (change: RingBufferChange) => void;
+
 export interface RingBufferStats {
   eventCount: number;
   actionCount: number;
@@ -98,6 +104,7 @@ export class RingBuffer {
 
   private lineCount: number | null = null;
   private knownActionIds: Set<string> | null = null;
+  private readonly listeners = new Set<RingBufferListener>();
 
   constructor(options: RingBufferOptions = {}) {
     if (options.filePath !== undefined) {
@@ -112,6 +119,13 @@ export class RingBuffer {
     this.maxActions = options.maxActions ?? DEFAULT_MAX_ACTIONS;
   }
 
+  subscribe(listener: RingBufferListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   append<T extends XrayEvent>(event: T): T {
     const redacted = redactEvent(event);
     this.ensureDir();
@@ -124,6 +138,7 @@ export class RingBuffer {
     }
 
     this.compactIfNeeded();
+    this.notify({ type: "append", events: [redacted] });
     return redacted;
   }
 
@@ -146,6 +161,7 @@ export class RingBuffer {
     }
 
     this.compactIfNeeded();
+    this.notify({ type: "append", events: redacted });
     return redacted;
   }
 
@@ -239,6 +255,17 @@ export class RingBuffer {
 
     this.lineCount = 0;
     this.knownActionIds = new Set();
+    this.notify({ type: "clear" });
+  }
+
+  private notify(change: RingBufferChange): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(change);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
   }
 
   stats(): RingBufferStats {

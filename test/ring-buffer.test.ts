@@ -175,4 +175,55 @@ describe("RingBuffer", () => {
       fileBytes: 0,
     });
   });
+
+  it("notifies subscribers on append, appendMany, and clear, isolates throws, and unsubscribes", () => {
+    const buffer = new RingBuffer({ dir: path.join(tmpDir, ".xray") });
+    const received: Array<{ type: string; ids?: string[]; reqBody?: string }> = [];
+
+    const unsubThrow = buffer.subscribe(() => {
+      throw new Error("subscriber boom");
+    });
+    const unsub = buffer.subscribe((change) => {
+      if (change.type === "append") {
+        received.push({
+          type: "append",
+          ids: change.events.map((e) => e.id),
+          ...(change.events[0]?.kind === "http" && change.events[0].reqBody !== undefined
+            ? { reqBody: change.events[0].reqBody }
+            : {}),
+        });
+      } else {
+        received.push({ type: "clear" });
+      }
+    });
+
+    buffer.append({
+      id: "h1",
+      kind: "http",
+      ts: 100,
+      startTs: 90,
+      endTs: 100,
+      durationMs: 10,
+      actionId: "a1",
+      method: "POST",
+      url: "/api/login",
+      status: 200,
+      reqBody: '{"password":"top-secret-password"}',
+    });
+    buffer.appendMany([makeAction("a2", 110), makeLog("l2", 111, "a2")]);
+    buffer.clear();
+
+    unsub();
+    unsub();
+    unsubThrow();
+
+    buffer.append(makeLog("l3", 120, "a3"));
+
+    expect(received).toHaveLength(3);
+    expect(received[0]).toMatchObject({ type: "append", ids: ["h1"] });
+    expect(received[0]?.reqBody).not.toContain("top-secret-password");
+    expect(received[0]?.reqBody).toContain("[REDACTED]");
+    expect(received[1]).toEqual({ type: "append", ids: ["ui-a2", "l2"] });
+    expect(received[2]).toEqual({ type: "clear" });
+  });
 });

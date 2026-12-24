@@ -370,6 +370,7 @@ program
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
         );
+        process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
 
         if (options.open) {
           openBrowser(proxy.url);
@@ -448,6 +449,7 @@ program
         process.stderr.write(
           `[xray] listening on ${proxy.url} -> ${proxy.targetUrl.origin}\n`,
         );
+        process.stderr.write(`[xray] timeline UI: ${proxy.url}/__xray/ui\n`);
       } catch (err) {
         process.stderr.write(
           `[xray] ${err instanceof Error ? err.message : String(err)}\n`,

@@ -30,6 +30,8 @@ export {
   DEFAULT_MAX_EVENTS,
   RingBuffer,
   getStorePath,
+  type RingBufferChange,
+  type RingBufferListener,
   type RingBufferOptions,
   type RingBufferStats,
 } from "./store/ring-buffer.js";
@@ -103,8 +105,11 @@ export {
   correlateAction,
   findCorrelatedServerLogsForHttp,
   findLatestActionId,
+  listActionSummaries,
+  type ActionSummary,
   type CorrelateTimelineOptions,
   type CorrelatedServerLog,
+  type ListActionsOptions,
 } from "./correlate/timeline.js";
 
 export {
@@ -134,6 +139,22 @@ export {
   formatReproPrompt,
   type FormatReproPromptOptions,
 } from "./format/repro.js";
+
+export {
+  UI_CSS_PATH,
+  UI_HTML_PATH,
+  UI_JS_PATH,
+  generateUiCss,
+  generateUiHtml,
+  generateUiScript,
+} from "./ui/assets.js";
+
+export {
+  UI_API_PREFIX,
+  createUiRouteHandler,
+  type UiRouteHandler,
+  type UiRouteHandlerOptions,
+} from "./ui/api.js";
 
 export {
   createXrayMcpServer,

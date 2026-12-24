@@ -8,6 +8,7 @@ import {
 import {
   correlateAction,
   findLatestActionId,
+  listActionSummaries,
 } from "../src/correlate/timeline.js";
 import type { XrayEvent } from "../src/types.js";
 
@@ -313,5 +314,126 @@ describe("correlate timeline and dedupe", () => {
     const limited = groupErrors(events, { now, sinceSeconds: 60, limit: 1 });
     expect(limited.groups).toHaveLength(1);
     expect(limited.totalGroups).toBe(2);
+  });
+
+  it("summarizes actions newest-first with component metadata, correlated errors, inferred actions, and limit", () => {
+    const now = 500_000;
+    const events: XrayEvent[] = [
+      {
+        id: "ui-1",
+        kind: "ui_action",
+        ts: now - 5000,
+        actionId: "a1",
+        actionType: "click",
+        route: "/settings",
+        target: "button#save",
+        label: "Save",
+        component: "ProfileForm",
+        componentFile: "src/components/ProfileForm.tsx:42",
+      },
+      {
+        id: "h-1",
+        kind: "http",
+        ts: now - 4900,
+        startTs: now - 4990,
+        endTs: now - 4900,
+        durationMs: 90,
+        actionId: "a1",
+        method: "POST",
+        url: "/api/profile",
+        status: 200,
+      },
+      {
+        id: "h-inferred",
+        kind: "http",
+        ts: now - 3000,
+        startTs: now - 3050,
+        endTs: now - 3000,
+        durationMs: 50,
+        actionId: "a2",
+        method: "GET",
+        url: "/api/health",
+        status: 503,
+      },
+      {
+        id: "ui-3",
+        kind: "ui_action",
+        ts: now - 1000,
+        actionId: "a3",
+        actionType: "click",
+        route: "/checkout",
+        target: "button#pay",
+        label: "Pay $49",
+        component: "CheckoutButton",
+        componentFile: "src/components/CheckoutButton.tsx:18",
+      },
+      {
+        id: "h-3",
+        kind: "http",
+        ts: now - 900,
+        startTs: now - 990,
+        endTs: now - 900,
+        durationMs: 90,
+        actionId: "a3",
+        method: "POST",
+        url: "/api/pay",
+        status: 500,
+      },
+      {
+        id: "srv-3",
+        kind: "server_log",
+        ts: now - 950,
+        stream: "stderr",
+        level: "error",
+        category: "sql_error",
+        message: 'ERROR: column "stripe_customer_id" does not exist',
+      },
+      {
+        id: "ce-3",
+        kind: "console_error",
+        ts: now - 800,
+        source: "window.onerror",
+        message: "TypeError: Cannot read properties of undefined",
+      },
+    ];
+
+    const all = listActionSummaries(events);
+    expect(all.map((s) => s.actionId)).toEqual(["a3", "a2", "a1"]);
+
+    expect(all[0]).toMatchObject({
+      actionId: "a3",
+      actionType: "click",
+      component: "CheckoutButton",
+      componentFile: "src/components/CheckoutButton.tsx:18",
+      httpCount: 1,
+      maxHttpStatus: 500,
+      errorCount: 3,
+      hasErrors: true,
+      failurePreview: "HTTP 500 POST /api/pay",
+    });
+
+    expect(all[1]).toMatchObject({
+      actionId: "a2",
+      actionType: "inferred",
+      httpCount: 1,
+      maxHttpStatus: 503,
+      errorCount: 1,
+      hasErrors: true,
+      failurePreview: "HTTP 503 GET /api/health",
+    });
+
+    expect(all[2]).toMatchObject({
+      actionId: "a1",
+      actionType: "click",
+      component: "ProfileForm",
+      httpCount: 1,
+      maxHttpStatus: 200,
+      errorCount: 0,
+      hasErrors: false,
+    });
+    expect(all[2]?.failurePreview).toBeUndefined();
+
+    const limited = listActionSummaries(events, { limit: 2 });
+    expect(limited.map((s) => s.actionId)).toEqual(["a3", "a2"]);
   });
 });

@@ -372,3 +372,168 @@ export function correlateAction(
     steps,
   };
 }
+
+export interface ActionSummary {
+  actionId: string;
+  actionType: UiActionEvent["actionType"] | "inferred";
+  startedAt: number;
+  lastEventTs: number;
+  route?: string;
+  target?: string;
+  label?: string;
+  component?: string;
+  componentFile?: string;
+  stepCount: number;
+  httpCount: number;
+  errorCount: number;
+  maxHttpStatus?: number;
+  hasErrors: boolean;
+  failurePreview?: string;
+}
+
+export interface ListActionsOptions extends CorrelateTimelineOptions {
+  limit?: number;
+}
+
+function clipPreview(text: string, maxLen = 96): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) {
+    return compact;
+  }
+  return `${compact.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+export function listActionSummaries(
+  events: readonly XrayEvent[],
+  options: ListActionsOptions = {},
+): ActionSummary[] {
+  const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
+  const seen = new Map<string, { latestTs: number; latestIndex: number }>();
+
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i];
+    if (!event || !event.actionId) {
+      continue;
+    }
+    const prev = seen.get(event.actionId);
+    if (
+      prev === undefined ||
+      event.ts > prev.latestTs ||
+      (event.ts === prev.latestTs && i > prev.latestIndex)
+    ) {
+      seen.set(event.actionId, { latestTs: event.ts, latestIndex: i });
+    }
+  }
+
+  const orderedIds = [...seen.entries()]
+    .sort((a, b) => {
+      if (b[1].latestTs !== a[1].latestTs) {
+        return b[1].latestTs - a[1].latestTs;
+      }
+      return b[1].latestIndex - a[1].latestIndex;
+    })
+    .slice(0, limit)
+    .map(([id]) => id);
+
+  const summaries: ActionSummary[] = [];
+
+  for (const actionId of orderedIds) {
+    const trace = correlateAction(events, { ...options, actionId });
+    if (!trace) {
+      continue;
+    }
+
+    let lastEventTs = trace.startedAt;
+    let httpCount = 0;
+    let errorCount = 0;
+    let maxHttpStatus: number | undefined;
+    let failurePreview: string | undefined;
+
+    for (const step of trace.steps) {
+      if (step.ts > lastEventTs) {
+        lastEventTs = step.ts;
+      }
+      const ev = step.event;
+      switch (ev.kind) {
+        case "http": {
+          if (ev.endTs > lastEventTs) {
+            lastEventTs = ev.endTs;
+          }
+          httpCount += 1;
+          if (maxHttpStatus === undefined || ev.status > maxHttpStatus) {
+            maxHttpStatus = ev.status;
+          }
+          if (ev.status >= 400 || ev.status === 0 || Boolean(ev.error)) {
+            errorCount += 1;
+            if (failurePreview === undefined) {
+              const statusLabel = ev.status > 0 ? String(ev.status) : "ERR";
+              failurePreview = clipPreview(
+                `HTTP ${statusLabel} ${ev.method.toUpperCase()} ${ev.url}`,
+              );
+            }
+          }
+          break;
+        }
+        case "server_log": {
+          if (ev.level === "error") {
+            errorCount += 1;
+            if (failurePreview === undefined) {
+              failurePreview = clipPreview(`Server: ${ev.message}`);
+            }
+          }
+          break;
+        }
+        case "console_error": {
+          errorCount += 1;
+          if (failurePreview === undefined) {
+            failurePreview = clipPreview(`Console: ${ev.message}`);
+          }
+          break;
+        }
+        case "asset_error": {
+          errorCount += 1;
+          if (failurePreview === undefined) {
+            const statusLabel =
+              ev.status !== undefined ? String(ev.status) : "ERR";
+            failurePreview = clipPreview(`Asset ${statusLabel}: ${ev.url}`);
+          }
+          break;
+        }
+        case "ui_action":
+          break;
+      }
+    }
+
+    const action = trace.action;
+    summaries.push({
+      actionId: trace.actionId,
+      actionType: action?.actionType ?? "inferred",
+      startedAt: trace.startedAt,
+      lastEventTs,
+      ...(action?.route !== undefined ? { route: action.route } : {}),
+      ...(action?.target !== undefined ? { target: action.target } : {}),
+      ...(action?.label !== undefined ? { label: action.label } : {}),
+      ...(action?.component !== undefined
+        ? { component: action.component }
+        : {}),
+      ...(action?.componentFile !== undefined
+        ? { componentFile: action.componentFile }
+        : {}),
+      stepCount: trace.steps.length,
+      httpCount,
+      errorCount,
+      ...(maxHttpStatus !== undefined ? { maxHttpStatus } : {}),
+      hasErrors: errorCount > 0,
+      ...(failurePreview !== undefined ? { failurePreview } : {}),
+    });
+  }
+
+  summaries.sort((a, b) => {
+    if (b.startedAt !== a.startedAt) {
+      return b.startedAt - a.startedAt;
+    }
+    return b.lastEventTs - a.lastEventTs;
+  });
+
+  return summaries;
+}

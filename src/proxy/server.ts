@@ -25,6 +25,7 @@ import {
   prepareInjectedHtmlResponse,
 } from "./html-inject.js";
 import { handleWebSocketUpgrade } from "./ws.js";
+import { createUiRouteHandler } from "../ui/api.js";
 
 export const DEFAULT_PROXY_PORT = 4100;
 export const DEFAULT_PROXY_HOST = "127.0.0.1";
@@ -462,6 +463,11 @@ export function createProxyServer(options: ProxyServerOptions): {
   );
 
   const activeSockets = new Set<Duplex>();
+  const uiHandler = createUiRouteHandler({
+    store,
+    targetUrl,
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+  });
 
   const recordEvents = (events: XrayEvent[]): void => {
     if (events.length === 0) {
@@ -806,6 +812,10 @@ export function createProxyServer(options: ProxyServerOptions): {
         }
       }
 
+      if (uiHandler.handleRequest(req, res, pathname, rawUrl)) {
+        return;
+      }
+
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not Found");
       return;
@@ -831,6 +841,7 @@ export function createProxyServer(options: ProxyServerOptions): {
 
   const close = (): Promise<void> =>
     new Promise((resolve, reject) => {
+      uiHandler.close();
       for (const socket of activeSockets) {
         try {
           if (!socket.destroyed) {
