@@ -8,6 +8,8 @@
 ![0 API keys](https://img.shields.io/badge/API_keys-0-success)
 ![Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational)
 
+![xray 15-second demo — click Pay $49, trace_last_action, one-pass fix](https://raw.githubusercontent.com/AdityaPatel555/xray/main/docs/demo.gif)
+
 `xray` is a local, zero-API-key, dual-mode **CLI + MCP** causal flight recorder for web development. It sits in front of your dev server as a lightweight HTTP/WebSocket reverse proxy, resolves clicked React/Vue/Svelte component names, optionally taps Postgres/SQLite/Prisma queries (parameter types only), serves a local timeline viewer at `/__xray/ui` (plus an optional `--badge` overlay), redacts secrets before writing to disk, and returns compact causal traces under 4 KB.
 
 ## Quickstart (Copy-Paste)
@@ -45,7 +47,7 @@ claude mcp add xray -- npx -y @adityapatel555/xray mcp
 | Screenshots / vision tokens | Required to show broken clicks & UI state | **0 screenshots** |
 | External API keys / cloud backend | Often required | **0 API keys · 100% local** |
 | Secret leakage (`Authorization`, `password`, `Set-Cookie`, SQL params) | Easy to paste raw credentials or query values | **0 leaked secrets** (redacted pre-disk; DB param types only) |
-| Tarball size (`npm pack`) | — | **178.3 kB packed · 803.1 kB unpacked** (9 files) |
+| Tarball size (`npm pack`) | — | **178.6 kB packed · 804.2 kB unpacked** (9 files) |
 
 ## How It Works
 
