@@ -286,6 +286,8 @@ describe("proxy server and WebSocket pass-through", () => {
             route: "/checkout?token=ingest-secret",
             target: "button#pay-btn",
             label: "Pay",
+            component: "PayButton",
+            componentFile: "C:\\Users\\alice\\proj\\src\\PayButton.tsx:12",
           },
           {
             kind: "console_error",
@@ -310,9 +312,16 @@ describe("proxy server and WebSocket pass-through", () => {
       "console_error",
       "asset_error",
     ]);
+    const uiEv = events[0];
+    expect(uiEv?.kind).toBe("ui_action");
+    if (uiEv?.kind === "ui_action") {
+      expect(uiEv.component).toBe("PayButton");
+      expect(uiEv.componentFile).toBe("src/PayButton.tsx:12");
+    }
     const rawDisk = fs.readFileSync(store.filePath, "utf8");
     expect(rawDisk).not.toContain("ingest-secret");
     expect(rawDisk).not.toContain("ingest-bearer-token");
+    expect(rawDisk).not.toContain("C:\\\\Users\\\\alice");
     expect(rawDisk).toContain(REDACTED);
   });
 

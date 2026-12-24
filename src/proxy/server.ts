@@ -244,6 +244,34 @@ class BodyTap {
   }
 }
 
+function sanitizeComponentFile(raw: string): string | undefined {
+  let file = raw.trim().replace(/\\/g, "/");
+  file = file.replace(/^file:\/\/\//i, "");
+  file = file.replace(/^file:\/\//i, "");
+  file = file.replace(/^https?:\/\/[^/]+\//i, "");
+  file = file.replace(/\?[^#:\s]*(:\d+(?::\d+)?)$/, "$1");
+  file = file.replace(/[?#].*$/, "");
+  file = file.replace(/^[A-Za-z]:\//, "");
+
+  const match =
+    file.match(/(?:^|\/)((?:src)\/.+)$/) ||
+    file.match(
+      /(?:^|\/)((?:app|pages|lib|components|routes|views|features|modules|test)\/.+)$/,
+    ) ||
+    file.match(/(?:^|\/)((?:client|web|frontend)\/.+)$/);
+  if (match?.[1]) {
+    file = match[1];
+  } else {
+    const parts = file.split("/").filter((part) => part.length > 0);
+    file = parts.length > 3 ? parts.slice(-3).join("/") : parts.join("/");
+  }
+
+  if (!file) {
+    return undefined;
+  }
+  return file.length > 200 ? file.slice(0, 200) : file;
+}
+
 function normalizeIngestedEvent(item: unknown): XrayEvent | null {
   if (item === null || typeof item !== "object" || Array.isArray(item)) {
     return null;
@@ -273,6 +301,15 @@ function normalizeIngestedEvent(item: unknown): XrayEvent | null {
       return null;
     }
 
+    const component =
+      typeof record["component"] === "string"
+        ? record["component"].trim().slice(0, 100)
+        : "";
+    const componentFile =
+      typeof record["componentFile"] === "string"
+        ? sanitizeComponentFile(record["componentFile"])
+        : undefined;
+
     const event: UiActionEvent = {
       id:
         typeof record["id"] === "string" && record["id"]
@@ -285,6 +322,8 @@ function normalizeIngestedEvent(item: unknown): XrayEvent | null {
       route,
       ...(typeof record["target"] === "string" ? { target: record["target"] } : {}),
       ...(typeof record["label"] === "string" ? { label: record["label"] } : {}),
+      ...(component.length > 0 ? { component } : {}),
+      ...(componentFile !== undefined ? { componentFile } : {}),
     };
     return event;
   }

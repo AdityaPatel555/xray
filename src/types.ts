@@ -19,6 +19,8 @@ export interface UiActionEvent extends BaseEvent {
   route: string;
   target?: string;
   label?: string;
+  component?: string;
+  componentFile?: string;
 }
 
 export interface HttpEvent extends BaseEvent {

@@ -128,8 +128,14 @@ function formatStepLines(
     case "ui_action": {
       const ui = step.event as UiActionEvent;
       const targetPart = ui.target ?? ui.route;
+      const compPart = ui.component ? `<${clipInline(ui.component, 50).value}> ` : "";
       const labelPart = ui.label ? ` ("${clipInline(ui.label, 60).value}")` : "";
-      lines.push(`${prefix}${ui.actionType} ${targetPart}${labelPart}${corrSuffix}`);
+      const filePart = ui.componentFile
+        ? ` [${clipInline(ui.componentFile, 100).value}]`
+        : "";
+      lines.push(
+        `${prefix}${ui.actionType} ${compPart}${targetPart}${labelPart}${filePart}${corrSuffix}`,
+      );
       break;
     }
 
@@ -296,11 +302,17 @@ export function formatCausalTrace(
   if (trace.action?.route) {
     headerParts.push(`route: ${trace.action.route}`);
   }
-  if (trace.action?.target) {
-    const labelPart = trace.action.label
-      ? ` "${clipInline(trace.action.label, 40).value}"`
-      : "";
-    headerParts.push(`${trace.action.target}${labelPart}`);
+  const compTag = trace.action?.component
+    ? `<${clipInline(trace.action.component, 50).value}>`
+    : undefined;
+  const labelPart = trace.action?.label
+    ? `"${clipInline(trace.action.label, 40).value}"`
+    : undefined;
+  if (trace.action?.target || compTag) {
+    const segs = [compTag, trace.action?.target, labelPart].filter(
+      (part): part is string => part !== undefined && part.length > 0,
+    );
+    headerParts.push(segs.join(" "));
   }
 
   const allLines: string[] = [headerParts.join(" | ")];

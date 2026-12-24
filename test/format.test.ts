@@ -5,6 +5,10 @@ import {
   formatCausalTrace,
   formatErrorGroups,
 } from "../src/format/compact.js";
+import {
+  DEFAULT_REPRO_MAX_CHARS,
+  formatReproPrompt,
+} from "../src/format/repro.js";
 import type { CausalTrace, ErrorGroup } from "../src/types.js";
 
 function makeCheckoutTrace(now: number): CausalTrace {
@@ -195,5 +199,112 @@ describe("compact formatter", () => {
     expect(out).toContain("ERRORS (last 300s) | 40 unique groups");
     expect(Buffer.byteLength(out, "utf8")).toBeLessThanOrEqual(DEFAULT_MAX_CHARS);
     expect(out).toContain("... [truncated:");
+  });
+
+  it("renders component name and source file in trace header and [ui] step when present", () => {
+    const now = 1_000_000;
+    const trace = makeCheckoutTrace(now);
+    if (trace.action) {
+      trace.action.component = "PayButton";
+      trace.action.componentFile = "src/components/PayButton.tsx:42";
+    }
+    const uiStep = trace.steps[0]?.event;
+    if (uiStep?.kind === "ui_action") {
+      uiStep.component = "PayButton";
+      uiStep.componentFile = "src/components/PayButton.tsx:42";
+    }
+
+    const out = formatCausalTrace(trace, { now });
+    expect(out).toContain(
+      'ACTION a7 (2.1s ago) | route: /checkout | <PayButton> button#pay-btn "Pay $49"',
+    );
+    expect(out).toContain(
+      '1. [ui]      click <PayButton> button#pay-btn ("Pay $49") [src/components/PayButton.tsx:42]',
+    );
+  });
+
+  it("formats repro prompts with component context, error fallback, empty message, and strict byte budget", () => {
+    const now = 1_000_000;
+    const trace = makeCheckoutTrace(now);
+    if (trace.action) {
+      trace.action.component = "PayButton";
+      trace.action.componentFile = "src/components/PayButton.tsx:42";
+    }
+    const uiStep = trace.steps[0]?.event;
+    if (uiStep?.kind === "ui_action") {
+      uiStep.component = "PayButton";
+      uiStep.componentFile = "src/components/PayButton.tsx:42";
+    }
+
+    const prompt = formatReproPrompt(trace, { now });
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(DEFAULT_REPRO_MAX_CHARS);
+    expect(prompt).toContain("- **Action:** `a7` (click on `PayButton` `button#pay-btn` \"Pay $49\")");
+    expect(prompt).toContain("- **Component source:** `src/components/PayButton.tsx:42`");
+    expect(prompt).toContain("- **Route:** `/checkout`");
+    expect(prompt).toContain("- **Observed failures:** HTTP 500 POST /api/pay");
+    expect(prompt).toContain("### Causal Trace\n```text\n");
+    expect(prompt).toContain(
+      "\n```\n\nPlease identify the root cause across frontend and backend, explain the fix briefly, and apply the minimal patch.",
+    );
+
+    const hugeTrace: CausalTrace = {
+      actionId: "a99",
+      startedAt: now - 500,
+      action: trace.action,
+      steps: Array.from({ length: 60 }, (_, idx) => ({
+        order: idx + 1,
+        channel: "server" as const,
+        ts: now - idx,
+        event: {
+          id: `srv-${idx}`,
+          kind: "server_log" as const,
+          ts: now - idx,
+          stream: "stderr" as const,
+          level: "error" as const,
+          category: "stack_trace" as const,
+          message: `🔥 Boom ${idx}: ${"y".repeat(140)}`,
+          frames: [`at handler${idx} (src/api/pay.ts:${idx}:1)`],
+        },
+      })),
+    };
+
+    const cappedPrompt = formatReproPrompt(hugeTrace, { now, maxChars: 1200 });
+    expect(Buffer.byteLength(cappedPrompt, "utf8")).toBeLessThanOrEqual(1200);
+    expect(cappedPrompt).toContain("```text\n");
+    expect(cappedPrompt).toContain("\n```\n\nPlease identify the root cause");
+
+    const errorOnly = formatReproPrompt(null, {
+      now,
+      errors: [
+        {
+          fingerprint: "fp-1",
+          category: "http",
+          summary: "HTTP 500 POST /api/pay",
+          count: 2,
+          lastSeenTs: now - 1000,
+          sampleEvent: {
+            id: "h-1",
+            kind: "http",
+            ts: now - 1000,
+            startTs: now - 1020,
+            endTs: now - 1000,
+            durationMs: 20,
+            method: "POST",
+            url: "/api/pay",
+            status: 500,
+          },
+        },
+      ],
+    });
+    expect(errorOnly).toContain("### Recent Errors\n```text\n");
+    expect(errorOnly).toContain("HTTP 500 POST /api/pay");
+    expect(errorOnly).toContain("\n```\n\nPlease identify the root cause");
+
+    expect(formatReproPrompt(null, { now })).toBe(
+      "No recorded actions or runtime errors found. Trigger an interaction through the xray proxy first.",
+    );
+    expect(formatReproPrompt(null, { now, errors: [] })).toBe(
+      "No recorded actions or runtime errors found. Trigger an interaction through the xray proxy first.",
+    );
   });
 });

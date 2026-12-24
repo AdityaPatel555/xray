@@ -49,8 +49,40 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
   const MAX_VALUE_CHARS = 1000;
   const MAX_SELECTOR_CHARS = 100;
   const MAX_LABEL_CHARS = 60;
+  const MAX_COMPONENT_CHARS = 80;
+  const MAX_COMPONENT_FILE_CHARS = 180;
+  const MAX_DOM_ANCESTORS = 12;
+  const MAX_FIBER_HOPS = 50;
+  const MAX_VUE_HOPS = 30;
   const FLUSH_DELAY_MS = 25;
   const FLUSH_BATCH_SIZE = 20;
+
+  const REACT_SKIP_NAMES = {
+    Fragment: true,
+    Suspense: true,
+    StrictMode: true,
+    Profiler: true,
+    Offscreen: true,
+    Provider: true,
+    Consumer: true,
+    ContextProvider: true,
+    ContextConsumer: true,
+    Anonymous: true,
+    _default: true,
+    ForwardRef: true,
+    Memo: true,
+  };
+
+  const VUE_SKIP_NAMES = {
+    Transition: true,
+    TransitionGroup: true,
+    KeepAlive: true,
+    Teleport: true,
+    Suspense: true,
+    BaseTransition: true,
+    RouterView: true,
+    RouterLink: true,
+  };
 
   let memSeq = 0;
   let currentActionId;
@@ -374,6 +406,320 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
     sendWithBeacon(payload);
   }
 
+  function cleanComponentFile(rawFile, lineNumber) {
+    if (typeof rawFile !== "string" || !rawFile) return undefined;
+    let file = rawFile.trim().replace(/\\\\/g, "/");
+    file = file.replace(/^file:\\/\\/\\//i, "");
+    file = file.replace(/^file:\\/\\//i, "");
+    file = file.replace(/^https?:\\/\\/[^/]+\\//i, "");
+    file = file.replace(/\\?[^#:\\s]*(:\\d+(?::\\d+)?)$/, "$1");
+    file = file.replace(/[?#].*$/, "");
+    file = file.replace(/^[A-Za-z]:\\//, "");
+
+    const match =
+      file.match(/(?:^|\\/)((?:src)\\/.+)$/) ||
+      file.match(
+        /(?:^|\\/)((?:app|pages|lib|components|routes|views|features|modules|test)\\/.+)$/
+      ) ||
+      file.match(/(?:^|\\/)((?:client|web|frontend)\\/.+)$/);
+    if (match && match[1]) {
+      file = match[1];
+    } else {
+      const parts = file.split("/").filter(Boolean);
+      if (parts.length > 3) {
+        file = parts.slice(-3).join("/");
+      } else {
+        file = parts.join("/");
+      }
+    }
+
+    if (!file) return undefined;
+    if (
+      typeof lineNumber === "number" &&
+      Number.isFinite(lineNumber) &&
+      lineNumber > 0 &&
+      !/:\\d+(?::\\d+)?$/.test(file)
+    ) {
+      file += ":" + Math.floor(lineNumber);
+    }
+
+    return file.length > MAX_COMPONENT_FILE_CHARS
+      ? file.slice(0, MAX_COMPONENT_FILE_CHARS)
+      : file;
+  }
+
+  function deriveNameFromFile(rawFile) {
+    const cleaned = cleanComponentFile(rawFile);
+    if (!cleaned) return undefined;
+    const withoutLine = cleaned.replace(/:\\d+(?::\\d+)?$/, "");
+    const parts = withoutLine.split("/").filter(Boolean);
+    if (parts.length === 0) return undefined;
+    const base = parts[parts.length - 1].replace(
+      /\\.(?:vue|svelte|tsx|jsx|ts|js|mjs)$/i,
+      ""
+    );
+    if (!base) return undefined;
+    if ((base === "index" || base.charAt(0) === "+") && parts.length >= 2) {
+      const combined = parts[parts.length - 2] + "/" + base;
+      return combined.trim() || undefined;
+    }
+    return base.trim() || undefined;
+  }
+
+  function resolveReactTypeName(type, depth) {
+    if (!type || depth > 3) return undefined;
+    if (typeof type === "function") {
+      if (typeof type.displayName === "string" && type.displayName.trim()) {
+        return type.displayName.trim();
+      }
+      if (typeof type.name === "string" && type.name.trim()) {
+        return type.name.trim();
+      }
+      return undefined;
+    }
+    if (typeof type === "object") {
+      if (typeof type.displayName === "string" && type.displayName.trim()) {
+        return type.displayName.trim();
+      }
+      if (typeof type.render === "function") {
+        if (typeof type.render.displayName === "string" && type.render.displayName.trim()) {
+          return type.render.displayName.trim();
+        }
+        if (typeof type.render.name === "string" && type.render.name.trim()) {
+          return type.render.name.trim();
+        }
+      }
+      if (type.type) {
+        return resolveReactTypeName(type.type, depth + 1);
+      }
+    }
+    return undefined;
+  }
+
+  function extractFileFromDebugStack(debugStack) {
+    if (!debugStack || typeof debugStack.stack !== "string") return undefined;
+    const lines = debugStack.stack.split(/\\r?\\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (
+        !line ||
+        line.indexOf("node_modules") !== -1 ||
+        line.indexOf("node:") !== -1 ||
+        line.indexOf("internal/") !== -1 ||
+        line.indexOf("<anonymous>") !== -1 ||
+        line.indexOf("/__xray/") !== -1
+      ) {
+        continue;
+      }
+      const paren = line.match(/\\(([^()]+?:\\d+(?::\\d+)?)\\)/);
+      const bare = line.match(/^at\\s+(?:async\\s+)?(.+?:\\d+(?::\\d+)?)\\s*$/);
+      const loc = (paren && paren[1]) || (bare && bare[1]);
+      if (loc) {
+        const cleaned = cleanComponentFile(loc);
+        if (cleaned) return cleaned;
+      }
+    }
+    return undefined;
+  }
+
+  function resolveReactComponent(startEl) {
+    let cur = startEl;
+    let hostFiber = null;
+    for (let i = 0; i < MAX_DOM_ANCESTORS && cur; i += 1) {
+      try {
+        const keys = Object.keys(cur);
+        for (let k = 0; k < keys.length; k += 1) {
+          const key = keys[k];
+          if (
+            key.indexOf("__reactFiber$") === 0 ||
+            key.indexOf("__reactInternalInstance$") === 0
+          ) {
+            const candidate = cur[key];
+            if (candidate && typeof candidate === "object") {
+              hostFiber = candidate;
+              break;
+            }
+          }
+        }
+      } catch {
+        // Ignore inaccessible host properties.
+      }
+      if (hostFiber) break;
+      cur = cur.parentElement;
+    }
+
+    if (!hostFiber) return null;
+    const hostSource =
+      hostFiber._debugSource && typeof hostFiber._debugSource === "object"
+        ? hostFiber._debugSource
+        : null;
+
+    let fiber = hostFiber.return;
+    for (let hop = 0; hop < MAX_FIBER_HOPS && fiber; hop += 1) {
+      const name = resolveReactTypeName(fiber.type, 0);
+      if (name && !REACT_SKIP_NAMES[name]) {
+        const src =
+          hostSource ||
+          (fiber._debugSource && typeof fiber._debugSource === "object"
+            ? fiber._debugSource
+            : null) ||
+          (fiber._debugOwner &&
+          fiber._debugOwner._debugSource &&
+          typeof fiber._debugOwner._debugSource === "object"
+            ? fiber._debugOwner._debugSource
+            : null);
+
+        let componentFile;
+        if (src && typeof src.fileName === "string") {
+          componentFile = cleanComponentFile(src.fileName, src.lineNumber);
+        } else if (fiber._debugStack) {
+          componentFile = extractFileFromDebugStack(fiber._debugStack);
+        }
+        return componentFile ? { component: name, componentFile } : { component: name };
+      }
+      fiber = fiber.return;
+    }
+
+    return null;
+  }
+
+  function resolveVueComponent(startEl) {
+    let cur = startEl;
+    for (let i = 0; i < MAX_DOM_ANCESTORS && cur; i += 1) {
+      let vue3 = null;
+      try {
+        vue3 =
+          cur.__vueParentComponent ||
+          (cur._vnode && cur._vnode.component ? cur._vnode.component : null);
+      } catch {
+        vue3 = null;
+      }
+
+      if (vue3 && typeof vue3 === "object") {
+        let comp = vue3;
+        for (let hop = 0; hop < MAX_VUE_HOPS && comp; hop += 1) {
+          const type =
+            comp.type && (typeof comp.type === "object" || typeof comp.type === "function")
+              ? comp.type
+              : null;
+          if (type) {
+            const rawName =
+              (typeof type.name === "string" && type.name.trim()) ||
+              (typeof type.__name === "string" && type.__name.trim()) ||
+              (typeof type.displayName === "string" && type.displayName.trim()) ||
+              deriveNameFromFile(type.__file);
+            if (rawName && !VUE_SKIP_NAMES[rawName]) {
+              const componentFile = cleanComponentFile(type.__file);
+              return componentFile
+                ? { component: rawName, componentFile }
+                : { component: rawName };
+            }
+          }
+          comp = comp.parent;
+        }
+      }
+
+      let vue2 = null;
+      try {
+        vue2 = cur.__vue__ || null;
+      } catch {
+        vue2 = null;
+      }
+
+      if (vue2 && typeof vue2 === "object") {
+        const opts = vue2.$options && typeof vue2.$options === "object" ? vue2.$options : {};
+        const rawName =
+          (typeof opts.name === "string" && opts.name.trim()) ||
+          (typeof opts._componentTag === "string" && opts._componentTag.trim()) ||
+          deriveNameFromFile(opts.__file);
+        if (rawName && !VUE_SKIP_NAMES[rawName]) {
+          const componentFile = cleanComponentFile(opts.__file);
+          return componentFile
+            ? { component: rawName, componentFile }
+            : { component: rawName };
+        }
+      }
+
+      cur = cur.parentElement;
+    }
+
+    return null;
+  }
+
+  function resolveSvelteComponent(startEl) {
+    let cur = startEl;
+    for (let i = 0; i < MAX_DOM_ANCESTORS && cur; i += 1) {
+      let loc = null;
+      try {
+        if (
+          cur.__svelte_meta &&
+          cur.__svelte_meta.loc &&
+          typeof cur.__svelte_meta.loc.file === "string"
+        ) {
+          loc = cur.__svelte_meta.loc;
+        }
+      } catch {
+        loc = null;
+      }
+
+      if (loc) {
+        const componentFile = cleanComponentFile(loc.file, loc.line);
+        const component = deriveNameFromFile(loc.file);
+        if (component || componentFile) {
+          const out = {};
+          if (component) out.component = component;
+          if (componentFile) out.componentFile = componentFile;
+          return out;
+        }
+      }
+
+      cur = cur.parentElement;
+    }
+
+    return null;
+  }
+
+  function capComponentInfo(info) {
+    if (!info) return null;
+    const out = {};
+    if (typeof info.component === "string" && info.component.trim()) {
+      const name = info.component.trim();
+      out.component =
+        name.length > MAX_COMPONENT_CHARS ? name.slice(0, MAX_COMPONENT_CHARS) : name;
+    }
+    if (typeof info.componentFile === "string" && info.componentFile.trim()) {
+      const file = info.componentFile.trim();
+      out.componentFile =
+        file.length > MAX_COMPONENT_FILE_CHARS
+          ? file.slice(0, MAX_COMPONENT_FILE_CHARS)
+          : file;
+    }
+    return out.component || out.componentFile ? out : null;
+  }
+
+  function resolveComponentInfoFromNode(el) {
+    if (!el || el.nodeType !== 1) return null;
+    return (
+      resolveReactComponent(el) ||
+      resolveVueComponent(el) ||
+      resolveSvelteComponent(el)
+    );
+  }
+
+  function resolveComponentInfo(el) {
+    if (!el || el.nodeType !== 1) return null;
+    try {
+      const interactive = findInteractive(el);
+      let info = resolveComponentInfoFromNode(interactive);
+      if (!info && interactive !== el) {
+        info = resolveComponentInfoFromNode(el);
+      }
+      return capComponentInfo(info);
+    } catch {
+      return null;
+    }
+  }
+
   function emitUiAction(actionType, el, submitter) {
     const aid = mintActionId();
     const targetEl = el || null;
@@ -395,6 +741,15 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
     };
     if (target) ev.target = target;
     if (label) ev.label = label;
+    if (actionType !== "route") {
+      const compInfo =
+        resolveComponentInfo(submitter || targetEl) ||
+        (submitter && targetEl && submitter !== targetEl
+          ? resolveComponentInfo(targetEl)
+          : null);
+      if (compInfo && compInfo.component) ev.component = compInfo.component;
+      if (compInfo && compInfo.componentFile) ev.componentFile = compInfo.componentFile;
+    }
     enqueue(ev);
   }
 

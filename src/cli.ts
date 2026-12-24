@@ -10,6 +10,7 @@ import {
 import { groupErrors } from "./correlate/dedupe.js";
 import { correlateAction } from "./correlate/timeline.js";
 import { formatCausalTrace, formatErrorGroups } from "./format/compact.js";
+import { formatReproPrompt } from "./format/repro.js";
 import { startXrayMcpServer } from "./mcp.js";
 import {
   DEFAULT_PROXY_HOST,
@@ -461,6 +462,7 @@ program
   .description("Show the causal trace for the most recent or specified action")
   .option("--action <id>", "Specific actionId to inspect")
   .option("--full", "Include larger payload snippets and more stack frames (up to 16 KB)")
+  .option("--prompt", "Format as a copy-pasteable AI debugging repro prompt")
   .option("--json", "Output raw correlated trace JSON")
   .option(
     "--max-lines <n>",
@@ -471,6 +473,7 @@ program
     (options: {
       action?: string;
       full?: boolean;
+      prompt?: boolean;
       json?: boolean;
       maxLines?: number;
     }) => {
@@ -486,6 +489,16 @@ program
       }
       if (trace === null && options.action !== undefined) {
         console.log(`No action found with actionId "${options.action}".`);
+        return;
+      }
+      if (options.prompt) {
+        console.log(
+          formatReproPrompt(trace, {
+            full: Boolean(options.full),
+            ...(options.maxLines !== undefined ? { maxLines: options.maxLines } : {}),
+            ...(trace === null ? { errors: groupErrors(events) } : {}),
+          }),
+        );
         return;
       }
       console.log(

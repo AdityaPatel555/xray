@@ -166,6 +166,8 @@ describe("redact helpers", () => {
       route: "/auth?token=ui-tok",
       target: "button#pay",
       label: "Pay with sk-test-1234567890abcdef",
+      component: "PayButton Bearer comp-tok",
+      componentFile: "src/PayButton.tsx token=file-tok",
     };
     const httpEvent: HttpEvent = {
       id: "e2",
@@ -239,6 +241,8 @@ describe("redact helpers", () => {
     // Redacted copies contain zero leaks
     expect(rUi.route).toBe(`/auth?token=${REDACTED}`);
     expect(rUi.label).toBe(`Pay with ${REDACTED}`);
+    expect(rUi.component).toBe(`PayButton Bearer ${REDACTED}`);
+    expect(rUi.componentFile).toBe(`src/PayButton.tsx token=${REDACTED}`);
     expect(rHttp.url).toBe(`/api/pay?api_key=${REDACTED}`);
     expect(rHttp.reqHeaders?.["Authorization"]).toBe(REDACTED);
     expect(rHttp.resHeaders?.["Set-Cookie"]).toBe(REDACTED);

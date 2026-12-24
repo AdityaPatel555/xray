@@ -130,6 +130,12 @@ export {
 } from "./format/compact.js";
 
 export {
+  DEFAULT_REPRO_MAX_CHARS,
+  formatReproPrompt,
+  type FormatReproPromptOptions,
+} from "./format/repro.js";
+
+export {
   createXrayMcpServer,
   startXrayMcpServer,
   type XrayMcpServerHandle,

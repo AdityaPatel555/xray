@@ -299,6 +299,12 @@ export function redactEvent<T extends XrayEvent>(event: T): T {
         route: redactUrl(event.route),
         ...(event.target !== undefined ? { target: redactText(event.target) } : {}),
         ...(event.label !== undefined ? { label: redactText(event.label) } : {}),
+        ...(event.component !== undefined
+          ? { component: redactText(event.component) }
+          : {}),
+        ...(event.componentFile !== undefined
+          ? { componentFile: redactText(event.componentFile) }
+          : {}),
       } as T;
 
     case "http": {
