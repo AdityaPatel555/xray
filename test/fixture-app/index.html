@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>xray Fixture Checkout</title>
+  </head>
+  <body>
+    <main>
+      <h1>Checkout</h1>
+      <img src="/icons/card-badge.svg" alt="Card badge" />
+      <button id="pay-btn" type="button">Pay $49</button>
+      <p id="status"></p>
+    </main>
+    <script>
+      const btn = document.getElementById("pay-btn");
+      const status = document.getElementById("status");
+      btn.addEventListener("click", async function onPayClick() {
+        status.textContent = "Processing...";
+        const res = await fetch("/api/pay", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer secret-test-token",
+          },
+          body: JSON.stringify({
+            plan: "pro",
+            password: "super-secret-password",
+          }),
+        });
+        const data = await res.json();
+        window.location.assign(data.checkout.url);
+      });
+    </script>
+  </body>
+</html>

@@ -128,3 +128,10 @@ export {
   type FormatErrorsOptions,
   type FormatTraceOptions,
 } from "./format/compact.js";
+
+export {
+  createXrayMcpServer,
+  startXrayMcpServer,
+  type XrayMcpServerHandle,
+  type XrayMcpServerOptions,
+} from "./mcp.js";
