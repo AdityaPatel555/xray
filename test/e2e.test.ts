@@ -657,7 +657,7 @@ describe("xray Phase 4 end-to-end", () => {
 
     const dryInit = await runCli(["init"], tmpDir);
     expect(dryInit.code).toBe(0);
-    expect(dryInit.stdout).toContain("claude mcp add xray -- npx -y xray mcp");
+    expect(dryInit.stdout).toContain("claude mcp add xray -- npx -y @adityapatel555/xray mcp");
     expect(dryInit.stdout).toContain(".cursor/mcp.json");
     expect(dryInit.stdout).toContain("AGENTS.md");
     expect(fs.readFileSync(gitignorePath, "utf8")).toContain(".xray/");
@@ -675,7 +675,7 @@ describe("xray Phase 4 end-to-end", () => {
     });
     expect(cursorJson.mcpServers["xray"]).toEqual({
       command: "npx",
-      args: ["-y", "xray", "mcp"],
+      args: ["-y", "@adityapatel555/xray", "mcp"],
     });
 
     const agentsText1 = fs.readFileSync(agentsPath, "utf8");

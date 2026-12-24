@@ -23,20 +23,20 @@ const VERSION = "0.1.0";
 const MAX_DURATION_SECONDS = 86_400 * 30;
 const XRAY_MCP_ENTRY = {
   command: "npx",
-  args: ["-y", "xray", "mcp"],
+  args: ["-y", "@adityapatel555/xray", "mcp"],
 };
 const AGENTS_START_MARKER = "<!-- xray:start -->";
 const AGENTS_END_MARKER = "<!-- xray:end -->";
 const AGENTS_SNIPPET = `${AGENTS_START_MARKER}
 ## Debugging Local Web Apps with \`xray\`
-- When the user reports a runtime bug, broken button, failed API request, or console/server error, call \`trace_last_action\` (or run \`npx xray last\`) before guessing across files.
-- To scan all recent failures across HTTP 4xx/5xx, server stack traces, SQL errors, console errors, and asset 404s, call \`whats_broken\` (or run \`npx xray errors\`).
+- When the user reports a runtime bug, broken button, failed API request, or console/server error, call \`trace_last_action\` (or run \`npx @adityapatel555/xray last\`) before guessing across files.
+- To scan all recent failures across HTTP 4xx/5xx, server stack traces, SQL errors, console errors, and asset 404s, call \`whats_broken\` (or run \`npx @adityapatel555/xray errors\`).
 - Pass \`actionId\` from \`whats_broken\` to \`trace_last_action\` to inspect a specific failing flow.
 - Keep default compact output first; only request \`includeBodies: true\` or \`--full\` when the compact trace omits needed payload detail.
-- Start the app with \`npx xray dev\` (or attach via \`npx xray proxy <targetUrl>\`) if no recorded actions are found.
+- Start the app with \`npx @adityapatel555/xray dev\` (or attach via \`npx @adityapatel555/xray proxy <targetUrl>\`) if no recorded actions are found.
 ${AGENTS_END_MARKER}`;
 
-const CLAUDE_INSTALL_CMD = "claude mcp add xray -- npx -y xray mcp";
+const CLAUDE_INSTALL_CMD = "claude mcp add xray -- npx -y @adityapatel555/xray mcp";
 
 function parsePort(raw: string): number {
   if (!/^\d+$/.test(raw.trim())) {

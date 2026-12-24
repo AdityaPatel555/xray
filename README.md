@@ -14,10 +14,10 @@
 
 ```bash
 # CLI only (zero persistent MCP schema cost)
-npx xray dev
+npx @adityapatel555/xray dev
 
 # Claude Code
-claude mcp add xray -- npx -y xray mcp
+claude mcp add xray -- npx -y @adityapatel555/xray mcp
 ```
 
 ```json
@@ -26,7 +26,7 @@ claude mcp add xray -- npx -y xray mcp
   "mcpServers": {
     "xray": {
       "command": "npx",
-      "args": ["-y", "xray", "mcp"]
+      "args": ["-y", "@adityapatel555/xray", "mcp"]
     }
   }
 }
@@ -44,7 +44,7 @@ Measured in a real Chromium browser against `test/fixture-app` (`POST /api/pay` 
 | Screenshots / vision tokens | Required to show broken clicks & UI state | **0 screenshots** |
 | External API keys / cloud backend | Often required | **0 API keys · 100% local** |
 | Secret leakage (`Authorization`, `password`, `Set-Cookie`) | Easy to paste raw credentials into chat | **0 leaked secrets** (redacted pre-disk) |
-| Tarball size (`npm pack`) | — | **78.7 kB packed · 320.7 kB unpacked** |
+| Tarball size (`npm pack`) | — | **78.7 kB packed · 320.9 kB unpacked** |
 
 ## How It Works
 
@@ -93,7 +93,7 @@ Run `xray init` (or `xray init --write`) to add `.xray/` to `.gitignore` and con
 ### Claude Code
 
 ```bash
-claude mcp add xray -- npx -y xray mcp
+claude mcp add xray -- npx -y @adityapatel555/xray mcp
 ```
 
 ### Cursor (`.cursor/mcp.json`) / Windsurf
@@ -103,7 +103,7 @@ claude mcp add xray -- npx -y xray mcp
   "mcpServers": {
     "xray": {
       "command": "npx",
-      "args": ["-y", "xray", "mcp"]
+      "args": ["-y", "@adityapatel555/xray", "mcp"]
     }
   }
 }
@@ -114,11 +114,11 @@ claude mcp add xray -- npx -y xray mcp
 ```markdown
 <!-- xray:start -->
 ## Debugging Local Web Apps with `xray`
-- When the user reports a runtime bug, broken button, failed API request, or console/server error, call `trace_last_action` (or run `npx xray last`) before guessing across files.
-- To scan all recent failures across HTTP 4xx/5xx, server stack traces, SQL errors, console errors, and asset 404s, call `whats_broken` (or run `npx xray errors`).
+- When the user reports a runtime bug, broken button, failed API request, or console/server error, call `trace_last_action` (or run `npx @adityapatel555/xray last`) before guessing across files.
+- To scan all recent failures across HTTP 4xx/5xx, server stack traces, SQL errors, console errors, and asset 404s, call `whats_broken` (or run `npx @adityapatel555/xray errors`).
 - Pass `actionId` from `whats_broken` to `trace_last_action` to inspect a specific failing flow.
 - Keep default compact output first; only request `includeBodies: true` or `--full` when the compact trace omits needed payload detail.
-- Start the app with `npx xray dev` (or attach via `npx xray proxy <targetUrl>`) if no recorded actions are found.
+- Start the app with `npx @adityapatel555/xray dev` (or attach via `npx @adityapatel555/xray proxy <targetUrl>`) if no recorded actions are found.
 <!-- xray:end -->
 ```
 
@@ -152,9 +152,9 @@ ACTION a1 (17s ago) | route: /checkout | button#pay-btn "Pay $49"
              authorization: [REDACTED]
              res: {"error":"Internal server error"}
 3. [server]  Error: ERROR: column "stripe_customer_id" does not exist
-             at createCheckout (file:///e:/batch%201/xray/test/fixture-app/server.mjs:12:9)
-             at handlePost (file:///e:/batch%201/xray/test/fixture-app/server.mjs:17:5)
-             at IncomingMessage.<anonymous> (file:///e:/batch%201/xray/test/fixture-app/server.mjs:53:7)
+             at createCheckout (test/fixture-app/server.mjs:12:9)
+             at handlePost (test/fixture-app/server.mjs:17:5)
+             at IncomingMessage.<anonymous> (test/fixture-app/server.mjs:53:7)
 4. [console] TypeError: Cannot read properties of undefined (reading 'url')
              at HTMLButtonElement.onPayClick (http://127.0.0.1:4100/checkout:32:46)
 Hint: pass --full or includeBodies:true for larger payload snippets.

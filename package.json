@@ -1,9 +1,12 @@
 {
-  "name": "xray",
+  "name": "@adityapatel555/xray",
   "version": "0.1.0",
   "description": "Dual-mode CLI + MCP full-stack causal flight recorder for local web development",
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
