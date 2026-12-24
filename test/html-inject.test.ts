@@ -409,6 +409,11 @@ describe("client/inject", () => {
     });
     const rejErr = vm.runInContext(`new Error("promise exploded")`, h.context);
     h.emitWin("unhandledrejection", { reason: rejErr });
+    const rejTypeErr = vm.runInContext(
+      `new TypeError("Cannot read properties of undefined (reading 'url')")`,
+      h.context,
+    );
+    h.emitWin("unhandledrejection", { reason: rejTypeErr });
     h.emitWin("error", {
       target: {
         tagName: "IMG",
@@ -436,7 +441,7 @@ describe("client/inject", () => {
         (e) =>
           e["kind"] === "console_error" &&
           e["source"] === "window.onerror" &&
-          String(e["message"]).includes("Cannot read properties of undefined"),
+          String(e["message"]).includes("TypeError: Cannot read properties of undefined"),
       ),
     ).toBe(true);
     expect(
@@ -444,7 +449,15 @@ describe("client/inject", () => {
         (e) =>
           e["kind"] === "console_error" &&
           e["source"] === "unhandledrejection" &&
-          String(e["message"]).includes("promise exploded"),
+          String(e["message"]).includes("Error: promise exploded"),
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e["kind"] === "console_error" &&
+          e["source"] === "unhandledrejection" &&
+          String(e["message"]).includes("TypeError: Cannot read properties of undefined (reading 'url')"),
       ),
     ).toBe(true);
     expect(

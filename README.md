@@ -1,8 +1,50 @@
 # xray
 
-> Stop copy-pasting Chrome DevTools and server logs into Claude—`xray` correlates clicks, network calls, backend stack traces, and console errors into one 25-line causal trace.
+> Stop copy-pasting Chrome DevTools and server logs into Claude—`xray` correlates clicks, network calls, backend stack traces, and console errors into one compact causal trace.
 
-`xray` is a local, zero-API-key, dual-mode **CLI + MCP** flight recorder for web development. It sits in front of your dev server as a lightweight HTTP/WebSocket reverse proxy, captures browser actions and errors alongside server `stdout`/`stderr`, redacts secrets before writing to disk, and serves compact causal traces under 4 KB (typically `< 1,500` characters).
+![Node >=20](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![MCP Schema: ~317 tokens (1,267 B)](https://img.shields.io/badge/MCP_schema-~317_tokens_(1%2C267_B)-6f42c1)
+![0 API keys](https://img.shields.io/badge/API_keys-0-success)
+![Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational)
+
+`xray` is a local, zero-API-key, dual-mode **CLI + MCP** flight recorder for web development. It sits in front of your dev server as a lightweight HTTP/WebSocket reverse proxy, captures browser actions and errors alongside server `stdout`/`stderr`, redacts secrets before writing to disk, and serves compact causal traces under 4 KB.
+
+## Quickstart (Copy-Paste)
+
+```bash
+# CLI only (zero persistent MCP schema cost)
+npx xray dev
+
+# Claude Code
+claude mcp add xray -- npx -y xray mcp
+```
+
+```json
+// Cursor (.cursor/mcp.json) / Windsurf
+{
+  "mcpServers": {
+    "xray": {
+      "command": "npx",
+      "args": ["-y", "xray", "mcp"]
+    }
+  }
+}
+```
+
+## Before vs. After (Measured on Included Fixture App)
+
+Measured in a real Chromium browser against `test/fixture-app` (`POST /api/pay` → 500 + DB error + frontend `TypeError` + missing SVG asset):
+
+| Metric | Without `xray` | With `xray` (measured) |
+| :--- | :--- | :--- |
+| Tool schema overhead | Multi-tool browser/log MCPs or screenshots | **2 tools · 1,267 B (~317 tokens)** |
+| Single failure trace (`xray last`) | Copy-paste DevTools Network + Console + server terminal | **869 chars · 12 lines** (`--full`: 1,082 chars · 15 lines) |
+| Deduplicated error scan (`xray errors`) | Manual log grepping across browser & backend | **414 chars · 5 lines** (4 unique groups) |
+| Screenshots / vision tokens | Required to show broken clicks & UI state | **0 screenshots** |
+| External API keys / cloud backend | Often required | **0 API keys · 100% local** |
+| Secret leakage (`Authorization`, `password`, `Set-Cookie`) | Easy to paste raw credentials into chat | **0 leaked secrets** (redacted pre-disk) |
+| Tarball size (`npm pack`) | — | **78.7 kB packed · 320.7 kB unpacked** |
 
 ## How It Works
 
@@ -92,7 +134,7 @@ claude mcp add xray -- npx -y xray mcp
 | `xray mcp` | Start the thin `stdio` MCP server (`stdout` reserved strictly for JSON-RPC frames). |
 | `xray init [--write]` | Ensure `.xray/` is in `.gitignore` and print setup snippets. With `--write`, merges `.cursor/mcp.json` and appends the `AGENTS.md` snippet idempotently. |
 
-## MCP Tools (~380-Token Schema Footprint)
+## MCP Tools (~317-Token Schema Footprint · 1,267 B)
 
 `xray mcp` exposes exactly **2 tools**:
 
@@ -101,28 +143,31 @@ claude mcp add xray -- npx -y xray mcp
 2. **`whats_broken`** — `{ sinceSeconds?: 300, limit?: 10 }`
    Returns deduplicated failure groups ranked by recency and frequency.
 
-Example `trace_last_action` output:
+Example `trace_last_action` output (captured live from `test/fixture-app`, 869 chars · 12 lines):
 
 ```text
-ACTION a1 (2s ago) | route: /checkout | button#pay-btn "Pay $49"
+ACTION a1 (17s ago) | route: /checkout | button#pay-btn "Pay $49"
 1. [ui]      click button#pay-btn ("Pay $49")
-2. [http]    POST /api/pay -> 500 (18ms) req:{"plan":"pro","password":"[REDACTED]"}
-             Authorization: [REDACTED]
-             Cookie: [REDACTED]
-3. [server]  ERROR: column "stripe_customer_id" does not exist
-             at createCheckout (test/fixture-app/server.mjs:12:9)
-             at handlePost (test/fixture-app/server.mjs:17:5)
+2. [http]    POST /api/pay -> 500 (2ms) req:{"plan":"pro","password":"[REDACTED]"}
+             authorization: [REDACTED]
+             res: {"error":"Internal server error"}
+3. [server]  Error: ERROR: column "stripe_customer_id" does not exist
+             at createCheckout (file:///e:/batch%201/xray/test/fixture-app/server.mjs:12:9)
+             at handlePost (file:///e:/batch%201/xray/test/fixture-app/server.mjs:17:5)
+             at IncomingMessage.<anonymous> (file:///e:/batch%201/xray/test/fixture-app/server.mjs:53:7)
 4. [console] TypeError: Cannot read properties of undefined (reading 'url')
-             at onPayClick (http://127.0.0.1/checkout:42:31)
+             at HTMLButtonElement.onPayClick (http://127.0.0.1:4100/checkout:32:46)
+Hint: pass --full or includeBodies:true for larger payload snippets.
 ```
 
-Example `whats_broken` output:
+Example `whats_broken` output (414 chars · 5 lines):
 
 ```text
-ERRORS (last 300s) | 3 unique groups
-1. [x1 | 2s ago | action:a1] HTTP 500 POST /api/pay -> ERROR: column "stripe_customer_id" does not exist (test/fixture-app/server.mjs:12:9)
-2. [x1 | 2s ago | action:a1] console TypeError: Cannot read properties of undefined (reading 'url') (checkout:42:31)
-3. [x1 | 2s ago | action:a1] asset 404 GET /icons/card-badge.svg
+ERRORS (last 300s) | 4 unique groups
+1. [x1 | 17s ago | action:a1] console TypeError: Cannot read properties of undefined (reading 'url') (checkout:32:46)
+2. [x1 | 17s ago | action:a1] HTTP 500 POST /api/pay -> ERROR: column "stripe_customer_id" does not exist (test/fixture-app/server.mjs:12:9)
+3. [x1 | 26s ago] HTTP 404 GET /favicon.ico
+4. [x1 | 26s ago] asset 404 GET http://127.0.0.1:4100/icons/card-badge.svg
 ```
 
 ## Privacy & Security
@@ -140,6 +185,17 @@ npm run build
 npm test
 ```
 
+## V2 Roadmap
+
+- Lightweight local timeline viewer at `http://localhost:4100/__xray/ui` for human inspection.
+- React/Vue/Svelte dev-mode component-name resolution on clicked DOM nodes.
+- Optional corner badge with one-click "copy repro prompt".
+- Optional Postgres/SQLite/Prisma query tap showing failing SQL and bound parameter types.
+
 ## Requirements
 
 - Node.js `>= 20.0.0` (Windows, macOS, Linux)
+
+## License
+
+[MIT](./LICENSE)

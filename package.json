@@ -19,14 +19,29 @@
     }
   },
   "files": [
-    "dist",
-    "README.md"
+    "dist/*.js",
+    "dist/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "xray",
+    "mcp",
+    "cli",
+    "debugging",
+    "devtools",
+    "claude-code",
+    "cursor",
+    "reverse-proxy",
+    "flight-recorder",
+    "local-dev"
   ],
   "scripts": {
     "build": "node -e \"import('node:fs').then((m) => m.rmSync('dist', { recursive: true, force: true }))\" && tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

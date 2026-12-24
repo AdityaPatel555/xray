@@ -283,6 +283,16 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
     }
   }
 
+  function formatErrorMessage(err) {
+    if (!(err instanceof Error)) return "";
+    const msg = typeof err.message === "string" ? err.message : "";
+    const name = typeof err.name === "string" ? err.name : "";
+    if (name && msg) {
+      return msg.indexOf(name + ":") === 0 ? msg : name + ": " + msg;
+    }
+    return msg || name;
+  }
+
   function parseStack(stack) {
     if (typeof stack !== "string" || !stack) return undefined;
     const lines = stack
@@ -464,8 +474,8 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
           if (isRuntimeError) {
             const errObj = ev.error;
             const message =
-              errObj instanceof Error && errObj.message
-                ? errObj.message
+              errObj instanceof Error
+                ? formatErrorMessage(errObj)
                 : typeof ev.message === "string" && ev.message
                   ? ev.message
                   : safeStringify(errObj || "Script error");
@@ -515,8 +525,8 @@ export function generateClientScript(options: ClientScriptOptions = {}): string 
       try {
         const reason = ev ? ev.reason : undefined;
         const message =
-          reason instanceof Error && reason.message
-            ? reason.message
+          reason instanceof Error
+            ? formatErrorMessage(reason)
             : safeStringify(reason !== undefined ? reason : "Unhandled promise rejection");
         const stack = reason instanceof Error ? parseStack(reason.stack) : undefined;
         const aid = activeActionId();
